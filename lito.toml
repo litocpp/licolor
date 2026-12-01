@@ -1,0 +1,17 @@
+[package]
+name = "licolor"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[lib]
+module = "licolor"
+path = "src/mod.cppm"
+source-root = "src"
+
+[profile.base]
+exceptions = false
+rtti = false
+
+[dependencies]
+rstd-core = { version = "0.1.17", pub = true }
+rstd-alloc = { version = "0.1.13", pub = true }

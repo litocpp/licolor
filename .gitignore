@@ -1,0 +1,4 @@
+/build
+/.lito
+/lito.lock
+/tests/

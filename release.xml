@@ -1,0 +1,11 @@
+<release version="0.1.0" date="2026-12-01">
+  <description>
+    <ul>
+      <li>Add standard color spaces and conversions.</li>
+      <li>Add alpha compositing, contrast ratios, and color differences.</li>
+      <li>Add pixel encoding and decoding.</li>
+      <li>Parse and serialize CSS Color 4 values.</li>
+      <li>Add CSS color interpolation and gamut mapping.</li>
+    </ul>
+  </description>
+</release>

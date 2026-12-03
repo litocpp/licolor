@@ -30,6 +30,7 @@ auto pixel_bytes(PixelFormat format) noexcept -> usize {
         return 3_usize;
     case PixelFormat::Rgba8:
     case PixelFormat::GrayAlpha16:
+    case PixelFormat::Cmyk8:
         return 4_usize;
     case PixelFormat::Rgb16:
         return 6_usize;

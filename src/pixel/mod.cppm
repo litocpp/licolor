@@ -20,7 +20,8 @@ struct Rgb8 {
 };
 
 // Channels are interleaved. Sixteen-bit samples are stored in big-endian byte order.
-enum class PixelFormat { Gray8, GrayAlpha8, Rgb8, Rgba8, Gray16, GrayAlpha16, Rgb16, Rgba16 };
+// Cmyk8 stores C, M, Y, K in that order; the source determines sample polarity.
+enum class PixelFormat { Gray8, GrayAlpha8, Rgb8, Rgba8, Gray16, GrayAlpha16, Rgb16, Rgba16, Cmyk8 };
 
 enum class PixelError { InvalidDimensions, InvalidFormat, LimitExceeded, Allocation };
 

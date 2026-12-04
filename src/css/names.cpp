@@ -241,20 +241,22 @@ constexpr SpaceName spaces[]{
 };
 
 template <typename Entry, rstd::size_t Count>
-auto lookup(const Entry (&entries)[Count], ref<str> input) -> const Entry * {
+auto lookup(const Entry (&values)[Count], ref<str> input) -> Option<Entry> {
+    slice<Entry> entries;
+    [[unsafe]] { entries = slice<Entry>::from_raw_parts(values, usize(Count)); }
     rstd::size_t start = 0;
     rstd::size_t end = Count;
     while (start < end) {
         const auto middle = start + (end - start) / 2;
-        const auto relation = compare_name(input, entries[middle].name);
+        const auto relation = compare_name(input, entries[usize(middle)].name);
         if (relation == 0)
-            return &entries[middle];
+            return Some(Entry(entries[usize(middle)]));
         if (relation < 0)
             end = middle;
         else
             start = middle + 1;
     }
-    return nullptr;
+    return None();
 }
 } // namespace
 

@@ -31,6 +31,18 @@ struct Color {
     unsigned missing{};
     bool legacy_srgb{};
 
+    auto channel(usize index) & noexcept [[clang::lifetimebound]] -> f64 & {
+        if (index >= usize(3))
+            rstd::panic{"color channel out of bounds"};
+        [[unsafe]] { return channels[index.to_primitive()]; }
+    }
+
+    auto channel(usize index) const & noexcept -> f64 {
+        if (index >= usize(3))
+            rstd::panic{"color channel out of bounds"};
+        [[unsafe]] { return channels[index.to_primitive()]; }
+    }
+
     constexpr auto has_missing(unsigned component) const -> bool {
         return component < 4 && (missing & (1u << component)) != 0;
     }

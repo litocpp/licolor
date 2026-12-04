@@ -15,7 +15,7 @@ constexpr unsigned alpha_bit = 0b1000;
 enum class Channel { Red, Green, Blue, Lightness, Colorfulness, Hue, OpponentA, OpponentB, Whiteness, Blackness };
 
 struct ChannelSet {
-    Channel indices[3];
+    array<Channel, 3> indices;
 };
 
 auto channel_set(Space space) -> ChannelSet {
@@ -44,7 +44,7 @@ auto carried_components(Color color, Space target) -> unsigned {
     unsigned result = color.missing & alpha_bit;
     for (unsigned i = 0; i < 3; ++i) {
         for (unsigned j = 0; j < 3; ++j) {
-            if (from.indices[i] != to.indices[j])
+            if (from.indices[usize(i)] != to.indices[usize(j)])
                 continue;
             const auto source_bit = 1u << i;
             const auto target_bit = 1u << j;
@@ -138,10 +138,10 @@ auto interpolate(Color first, Color second, f64 amount, Interpolation options) -
     for (unsigned index = 0; index < 3; ++index) {
         if (result.has_missing(index))
             continue;
-        auto lhs = first.has_missing(index) ? second.channels[index] : first.channels[index];
-        auto rhs = second.has_missing(index) ? first.channels[index] : second.channels[index];
+        auto lhs = first.has_missing(index) ? second.channel(usize(index)) : first.channel(usize(index));
+        auto rhs = second.has_missing(index) ? first.channel(usize(index)) : second.channel(usize(index));
         if (int(index) == hue) {
-            result.channels[index] = interpolate_hue(lhs, rhs, amount, options.hue);
+            result.channel(usize(index)) = interpolate_hue(lhs, rhs, amount, options.hue);
             continue;
         }
         if (!alpha_missing) {
@@ -149,7 +149,7 @@ auto interpolate(Color first, Color second, f64 amount, Interpolation options) -
             rhs *= second_alpha;
         }
         const auto value = lerp(lhs, rhs, amount);
-        result.channels[index] = alpha == 0_f64 ? value : value / alpha;
+        result.channel(usize(index)) = alpha == 0_f64 ? value : value / alpha;
     }
     return result;
 }

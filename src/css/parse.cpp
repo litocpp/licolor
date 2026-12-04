@@ -59,34 +59,35 @@ auto read_syntax(Lexer &lexer, Token function) -> Result<Color, ParseError> {
     return Err(ParseError{ParseErrorCode::Syntax, function.begin});
 }
 
-auto append_hex(ref<str> text, unsigned (&digits)[8], unsigned &count) -> bool {
+auto append_hex(ref<str> text, array<unsigned, 8> &digits, unsigned &count) -> bool {
     const auto length = text.size().to_primitive();
     for (size_t i = 0; i < length;) {
         const auto digit = hex_digit(next_name_codepoint(text, i));
         if (digit < 0 || count == 8)
             return false;
-        digits[count++] = unsigned(digit);
+        digits[usize(count++)] = unsigned(digit);
     }
     return true;
 }
 
-auto color_from_hex(const unsigned (&digits)[8], unsigned count) -> Value {
+auto color_from_hex(const array<unsigned, 8> &digits, unsigned count) -> Value {
     Color color{.space = Space::Srgb, .legacy_srgb = true};
     const bool compact = count <= 4;
     const auto components = compact ? count : count / 2;
     for (unsigned component = 0; component < components; ++component) {
-        const auto byte = compact ? digits[component] * 17 : digits[component * 2] * 16 + digits[component * 2 + 1];
+        const auto byte = compact ? digits[usize(component)] * 17
+                                  : digits[usize(component * 2)] * 16 + digits[usize(component * 2 + 1)];
         const auto value = rstd::as_cast<f64>(byte) / 255_f64;
         if (component == 3)
             color.alpha = value;
         else
-            color.channels[component] = value;
+            color.channel(usize(component)) = value;
     }
     return {color};
 }
 
 auto read_hex(ref<str> text, size_t offset) -> Result<Value, ParseError> {
-    unsigned digits[8]{};
+    array<unsigned, 8> digits{};
     unsigned count = 0;
     if (!append_hex(text, digits, count) || (count != 3 && count != 4 && count != 6 && count != 8))
         return Err(ParseError{ParseErrorCode::Syntax, offset});
@@ -94,7 +95,7 @@ auto read_hex(ref<str> text, size_t offset) -> Result<Value, ParseError> {
 }
 
 auto read_quirky_hex(const Lexer &lexer, Token token) -> Result<Value, ParseError> {
-    unsigned digits[8]{};
+    array<unsigned, 8> digits{};
     unsigned count = 0;
     const ParseError syntax{ParseErrorCode::Syntax, token.begin};
     if (token.kind == TokenKind::Ident) {
@@ -117,7 +118,7 @@ auto read_quirky_hex(const Lexer &lexer, Token token) -> Result<Value, ParseErro
     for (size_t i = start; i < length; ++i) {
         if (byte(i) < '0' || byte(i) > '9' || count == 6)
             return Err(syntax);
-        digits[count++] = byte(i) - '0';
+        digits[usize(count++)] = byte(i) - '0';
     }
     if (token.kind == TokenKind::Dimension && !append_hex(lexer.name(token), digits, count))
         return Err(syntax);
@@ -125,7 +126,7 @@ auto read_quirky_hex(const Lexer &lexer, Token token) -> Result<Value, ParseErro
         return Err(syntax);
     for (unsigned i = 0; i < 6; ++i) {
         const auto destination = 5 - i;
-        digits[destination] = destination >= 6 - count ? digits[destination - (6 - count)] : 0;
+        digits[usize(destination)] = destination >= 6 - count ? digits[usize(destination - (6 - count))] : 0;
     }
     return Ok(color_from_hex(digits, 6));
 }
@@ -217,30 +218,30 @@ auto alpha_value(Component component) -> Result<f64, ParseError> {
 
 auto color_function(Lexer &lexer, Token name, ParseOptions options) -> Result<Value, ParseError> {
     auto color = rstd_try(read_syntax(lexer, name));
-    Component channels[3]{};
-    channels[0] = rstd_try(read_component(lexer, options));
+    array<Component, 3> channels{};
+    channels[usize(0)] = rstd_try(read_component(lexer, options));
     const auto legacy = lexer.peek().kind == TokenKind::Comma;
     if (legacy && (!color.legacy_srgb || color.space == Space::Hwb))
         return Err(error(lexer));
     for (unsigned axis = 1; axis < 3; ++axis) {
         if (legacy ? !lexer.accept(TokenKind::Comma) : !lexer.peek().whitespace_before)
             return Err(error(lexer));
-        channels[axis] = rstd_try(read_component(lexer, options));
+        channels[usize(axis)] = rstd_try(read_component(lexer, options));
     }
 
     for (unsigned axis = 0; axis < 3; ++axis) {
-        const auto &component = channels[axis];
+        const auto &component = channels[usize(axis)];
         if (legacy) {
             if (component.missing)
                 return Err(ParseError{ParseErrorCode::Syntax, component.offset});
-            if ((color.space == Space::Srgb && component.number.unit != channels[0].number.unit) ||
+            if ((color.space == Space::Srgb && component.number.unit != channels[usize(0)].number.unit) ||
                 (color.space == Space::Hsl && axis != 0 && component.number.unit != Unit::Percent))
                 return Err(ParseError{ParseErrorCode::Number, component.offset});
         }
         if (component.missing)
             color.missing |= 1u << axis;
         else
-            color.channels[axis] = rstd_try(channel_value(color, axis, component));
+            color.channel(usize(axis)) = rstd_try(channel_value(color, axis, component));
     }
     if (lexer.accept(legacy ? TokenKind::Comma : TokenKind::Slash)) {
         const auto alpha = rstd_try(read_component(lexer, options));

@@ -9,6 +9,7 @@ path = "src/mod.cppm"
 source-root = "src"
 
 [profile.base]
+safety = true
 exceptions = false
 rtti = false
 

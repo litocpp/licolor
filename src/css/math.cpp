@@ -253,7 +253,8 @@ auto read_numeric(Lexer &lexer, ParseOptions options) -> NumericResult {
     auto expression = consume_expression(beginning, token);
     if (!expression)
         return fail(ParseErrorCode::Syntax, token);
-    auto resolved = options.resolve_numeric(options.context, *expression);
+    Option<Number> resolved;
+    [[unsafe]] { resolved = options.resolve_numeric(options.context, *expression); }
     if (!resolved)
         return Err(error);
     lexer = beginning;

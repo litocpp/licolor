@@ -25,12 +25,31 @@ enum class PixelFormat { Gray8, GrayAlpha8, Rgb8, Rgba8, Gray16, GrayAlpha16, Rg
 
 enum class PixelError { InvalidDimensions, InvalidFormat, LimitExceeded, Allocation };
 
+auto pixel_bytes(PixelFormat format) noexcept -> usize;
+
+// Views borrow their backing bytes. Stride includes padding between rows.
 struct PixelView {
     u32 width;
     u32 height;
     PixelFormat format;
     usize stride;
     slice<u8> bytes;
+
+    auto validate() const noexcept -> Result<empty, PixelError>;
+    auto row(u32 y) const noexcept -> Result<slice<u8>, PixelError>;
+    auto subview(u32 x, u32 y, u32 width, u32 height) const noexcept -> Result<PixelView, PixelError>;
+};
+
+struct PixelViewMut {
+    u32 width;
+    u32 height;
+    PixelFormat format;
+    usize stride;
+    mut_ref<u8[]> bytes;
+
+    auto validate() const noexcept -> Result<empty, PixelError>;
+    auto row(u32 y) const noexcept -> Result<mut_ref<u8[]>, PixelError>;
+    auto subview(u32 x, u32 y, u32 width, u32 height) const noexcept -> Result<PixelViewMut, PixelError>;
 };
 
 class PixelBuffer {
@@ -57,8 +76,12 @@ class PixelBuffer {
     auto view() const & noexcept [[clang::lifetimebound]] -> PixelView {
         return {width_, height_, format_, stride_, bytes()};
     }
+    auto view_mut() & noexcept [[clang::lifetimebound]] -> PixelViewMut {
+        return {width_, height_, format_, stride_, bytes_.deref_mut()};
+    }
     auto bytes() const && -> slice<u8> = delete;
     auto view() const && -> PixelView = delete;
+    auto view_mut() && -> PixelViewMut = delete;
 };
 
 auto decode_srgba8(Srgba8 pixel) -> Alpha<Srgb>;

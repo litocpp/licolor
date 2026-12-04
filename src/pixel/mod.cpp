@@ -10,15 +10,6 @@ using namespace rstd::prelude;
 using namespace rstd::literals;
 
 namespace licolor {
-namespace {
-auto encode_byte(f64 channel) -> u8 {
-    if (!(channel > 0_f64))
-        return 0_u8;
-    if (channel >= 1_f64)
-        return 255_u8;
-    return (channel * 255_f64).round().as_cast<u8>();
-}
-
 auto pixel_bytes(PixelFormat format) noexcept -> usize {
     switch (format) {
     case PixelFormat::Gray8:
@@ -40,6 +31,15 @@ auto pixel_bytes(PixelFormat format) noexcept -> usize {
     return 0_usize;
 }
 
+namespace {
+auto encode_byte(f64 channel) -> u8 {
+    if (!(channel > 0_f64))
+        return 0_u8;
+    if (channel >= 1_f64)
+        return 255_u8;
+    return (channel * 255_f64).round().as_cast<u8>();
+}
+
 auto clip_byte(int value) noexcept -> u8 {
     if (value < 0)
         return 0_u8;
@@ -47,6 +47,79 @@ auto clip_byte(int value) noexcept -> u8 {
         return 255_u8;
     return u8(static_cast<rstd::uint8_t>(value));
 }
+
+auto checked_row_bytes(u32 width, u32 height, PixelFormat format) noexcept -> Result<usize, PixelError> {
+    if (width == 0_u32 || height == 0_u32)
+        return Err(PixelError::InvalidDimensions);
+    const auto bytes_per_pixel = pixel_bytes(format);
+    if (bytes_per_pixel == 0_usize)
+        return Err(PixelError::InvalidFormat);
+    auto length = usize(width.to_primitive()).checked_mul(bytes_per_pixel);
+    if (length.is_none())
+        return Err(PixelError::LimitExceeded);
+    return Ok(length.unwrap());
+}
+
+template <typename View> auto view_row_bytes(const View &view) noexcept -> Result<usize, PixelError> {
+    auto length = checked_row_bytes(view.width, view.height, view.format);
+    if (length.is_err())
+        return length;
+    const auto row_bytes = length.unwrap();
+    if (view.stride < row_bytes)
+        return Err(PixelError::InvalidDimensions);
+    auto last_row = view.stride.checked_mul(usize(view.height.to_primitive() - 1));
+    if (last_row.is_none())
+        return Err(PixelError::LimitExceeded);
+    auto size = last_row.unwrap().checked_add(row_bytes);
+    if (size.is_none())
+        return Err(PixelError::LimitExceeded);
+    if (size.unwrap() > view.bytes.len())
+        return Err(PixelError::InvalidDimensions);
+    return Ok(row_bytes);
+}
+
+template <typename View> auto view_row(const View &view, u32 y) noexcept -> Result<decltype(view.bytes), PixelError> {
+    auto length = view_row_bytes(view);
+    if (length.is_err())
+        return Err(length.unwrap_err());
+    if (y >= view.height)
+        return Err(PixelError::InvalidDimensions);
+    return Ok(view.bytes.subslice(view.stride * usize(y.to_primitive()), length.unwrap()));
+}
+
+template <typename View>
+auto view_subview(const View &view, u32 x, u32 y, u32 width, u32 height) noexcept -> Result<View, PixelError> {
+    auto length = view_row_bytes(view);
+    if (length.is_err())
+        return Err(length.unwrap_err());
+    if (width == 0_u32 || height == 0_u32 || x > view.width || y > view.height || width > view.width - x ||
+        height > view.height - y)
+        return Err(PixelError::InvalidDimensions);
+    const auto bytes_per_pixel = pixel_bytes(view.format);
+    const auto offset = view.stride * usize(y.to_primitive()) + bytes_per_pixel * usize(x.to_primitive());
+    const auto size = view.stride * usize(height.to_primitive() - 1) + bytes_per_pixel * usize(width.to_primitive());
+    return Ok(View{width, height, view.format, view.stride, view.bytes.subslice(offset, size)});
+}
+}
+
+auto PixelView::validate() const noexcept -> Result<empty, PixelError> {
+    return view_row_bytes(*this).map([](usize) { return empty{}; });
+}
+
+auto PixelView::row(u32 y) const noexcept -> Result<slice<u8>, PixelError> { return view_row(*this, y); }
+
+auto PixelView::subview(u32 x, u32 y, u32 width, u32 height) const noexcept -> Result<PixelView, PixelError> {
+    return view_subview(*this, x, y, width, height);
+}
+
+auto PixelViewMut::validate() const noexcept -> Result<empty, PixelError> {
+    return view_row_bytes(*this).map([](usize) { return empty{}; });
+}
+
+auto PixelViewMut::row(u32 y) const noexcept -> Result<mut_ref<u8[]>, PixelError> { return view_row(*this, y); }
+
+auto PixelViewMut::subview(u32 x, u32 y, u32 width, u32 height) const noexcept -> Result<PixelViewMut, PixelError> {
+    return view_subview(*this, x, y, width, height);
 }
 
 auto decode_srgba8(Srgba8 pixel) -> Alpha<Srgb> {
@@ -75,15 +148,9 @@ auto PixelBuffer::operator=(PixelBuffer &&other) noexcept -> PixelBuffer & {
 }
 
 auto PixelBuffer::make(u32 width, u32 height, PixelFormat format, usize max_bytes) -> Result<PixelBuffer, PixelError> {
-    if (width == 0_u32 || height == 0_u32)
-        return Err(PixelError::InvalidDimensions);
-    const auto bytes_per_pixel = pixel_bytes(format);
-    if (bytes_per_pixel == 0_usize)
-        return Err(PixelError::InvalidFormat);
-
-    auto stride = usize(width.to_primitive()).checked_mul(bytes_per_pixel);
-    if (stride.is_none())
-        return Err(PixelError::LimitExceeded);
+    auto stride = checked_row_bytes(width, height, format);
+    if (stride.is_err())
+        return Err(stride.unwrap_err());
     const auto row_bytes = stride.unwrap();
     auto size = row_bytes.checked_mul(usize(height.to_primitive()));
     if (size.is_none())

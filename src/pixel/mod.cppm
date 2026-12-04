@@ -25,6 +25,14 @@ enum class PixelFormat { Gray8, GrayAlpha8, Rgb8, Rgba8, Gray16, GrayAlpha16, Rg
 
 enum class PixelError { InvalidDimensions, InvalidFormat, LimitExceeded, Allocation };
 
+struct PixelLayout {
+    usize channels{};
+    usize bytes_per_sample{};
+    bool has_alpha = false;
+};
+
+// Alpha, when present, is straight and stored in the last channel.
+auto pixel_layout(PixelFormat format) noexcept -> PixelLayout;
 auto pixel_bytes(PixelFormat format) noexcept -> usize;
 
 // Views borrow their backing bytes. Stride includes padding between rows.

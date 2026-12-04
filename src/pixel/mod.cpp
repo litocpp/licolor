@@ -10,25 +10,33 @@ using namespace rstd::prelude;
 using namespace rstd::literals;
 
 namespace licolor {
-auto pixel_bytes(PixelFormat format) noexcept -> usize {
+auto pixel_layout(PixelFormat format) noexcept -> PixelLayout {
     switch (format) {
     case PixelFormat::Gray8:
-        return 1_usize;
+        return {1_usize, 1_usize};
     case PixelFormat::GrayAlpha8:
-    case PixelFormat::Gray16:
-        return 2_usize;
+        return {2_usize, 1_usize, true};
     case PixelFormat::Rgb8:
-        return 3_usize;
+        return {3_usize, 1_usize};
     case PixelFormat::Rgba8:
-    case PixelFormat::GrayAlpha16:
+        return {4_usize, 1_usize, true};
     case PixelFormat::Cmyk8:
-        return 4_usize;
+        return {4_usize, 1_usize};
+    case PixelFormat::Gray16:
+        return {1_usize, 2_usize};
+    case PixelFormat::GrayAlpha16:
+        return {2_usize, 2_usize, true};
     case PixelFormat::Rgb16:
-        return 6_usize;
+        return {3_usize, 2_usize};
     case PixelFormat::Rgba16:
-        return 8_usize;
+        return {4_usize, 2_usize, true};
     }
-    return 0_usize;
+    return {};
+}
+
+auto pixel_bytes(PixelFormat format) noexcept -> usize {
+    auto layout = pixel_layout(format);
+    return layout.channels * layout.bytes_per_sample;
 }
 
 namespace {

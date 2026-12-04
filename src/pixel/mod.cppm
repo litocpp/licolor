@@ -95,4 +95,5 @@ class PixelBuffer {
 auto decode_srgba8(Srgba8 pixel) -> Alpha<Srgb>;
 auto encode_srgba8(Alpha<Srgb> color) -> Srgba8;
 auto ycbcr601_full_range_to_rgb8(u8 y, u8 cb, u8 cr) noexcept -> Rgb8;
+auto ycbcr601_limited_range_to_rgb8(u8 y, u8 cb, u8 cr) noexcept -> Rgb8;
 } // namespace licolor

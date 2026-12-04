@@ -193,4 +193,14 @@ auto ycbcr601_full_range_to_rgb8(u8 y, u8 cb, u8 cr) noexcept -> Rgb8 {
         clip_byte(luma + ((116130 * blue_chroma + rounding) >> 16)),
     };
 }
+
+auto ycbcr601_limited_range_to_rgb8(u8 y, u8 cb, u8 cr) noexcept -> Rgb8 {
+    // libwebp's src/dsp/yuv.h truncates each product before combining terms.
+    const auto scaled = [](u8 sample, int coefficient) { return (sample.to_primitive() * coefficient) >> 8; };
+    const int luma = scaled(y, 19077);
+    const int red = luma + scaled(cr, 26149) - 14234;
+    const int green = luma - scaled(cb, 6419) - scaled(cr, 13320) + 8708;
+    const int blue = luma + scaled(cb, 33050) - 17685;
+    return {clip_byte(red >> 6), clip_byte(green >> 6), clip_byte(blue >> 6)};
+}
 } // namespace licolor

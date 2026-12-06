@@ -8,6 +8,7 @@ import :spaces.rgb;
 
 using namespace rstd::prelude;
 using namespace rstd::literals;
+using ::alloc::sync::SharedAllocator;
 
 namespace licolor {
 auto pixel_layout(PixelFormat format) noexcept -> PixelLayout {
@@ -155,7 +156,8 @@ auto PixelBuffer::operator=(PixelBuffer &&other) noexcept -> PixelBuffer & {
     return *this;
 }
 
-auto PixelBuffer::make(u32 width, u32 height, PixelFormat format, usize max_bytes) -> Result<PixelBuffer, PixelError> {
+auto PixelBuffer::make(u32 width, u32 height, PixelFormat format, usize max_bytes, SharedAllocator allocator)
+    -> Result<PixelBuffer, PixelError> {
     auto stride = checked_row_bytes(width, height, format);
     if (stride.is_err())
         return Err(stride.unwrap_err());
@@ -167,7 +169,7 @@ auto PixelBuffer::make(u32 width, u32 height, PixelFormat format, usize max_byte
     if (byte_count > max_bytes)
         return Err(PixelError::LimitExceeded);
 
-    PixelBuffer pixels;
+    PixelBuffer pixels(rstd::move(allocator));
     pixels.width_ = width;
     pixels.height_ = height;
     pixels.format_ = format;

@@ -7,6 +7,7 @@ import :operations.alpha;
 
 using namespace rstd::prelude;
 using namespace rstd::literals;
+using ::alloc::sync::SharedAllocator;
 
 export namespace licolor {
 struct Srgba8 {
@@ -65,12 +66,13 @@ class PixelBuffer {
     u32 height_{};
     PixelFormat format_{};
     usize stride_{};
-    ::alloc::vec::Vec<u8> bytes_;
+    ::alloc::vec::Vec<u8, SharedAllocator> bytes_;
 
-    PixelBuffer() = default;
+    explicit PixelBuffer(SharedAllocator allocator) noexcept : bytes_(rstd::move(allocator)) {}
 
   public:
-    static auto make(u32 width, u32 height, PixelFormat format, usize max_bytes) -> Result<PixelBuffer, PixelError>;
+    static auto make(u32 width, u32 height, PixelFormat format, usize max_bytes, SharedAllocator allocator = {})
+        -> Result<PixelBuffer, PixelError>;
 
     PixelBuffer(PixelBuffer &&other) noexcept;
     auto operator=(PixelBuffer &&other) noexcept -> PixelBuffer &;

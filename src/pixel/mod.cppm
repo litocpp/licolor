@@ -81,6 +81,7 @@ class PixelBuffer {
     auto height() const noexcept -> u32 { return height_; }
     auto format() const noexcept -> PixelFormat { return format_; }
     auto stride() const noexcept -> usize { return stride_; }
+    auto into_bytes() && -> ::alloc::vec::Vec<u8, SharedAllocator> { return rstd::move(bytes_); }
     auto bytes() const & noexcept [[clang::lifetimebound]] -> slice<u8> { return bytes_.as_slice(); }
     auto bytes_mut() & noexcept [[clang::lifetimebound]] -> mut_ptr<u8[]> { return bytes_.as_mut_slice(); }
     auto view() const & noexcept [[clang::lifetimebound]] -> PixelView {

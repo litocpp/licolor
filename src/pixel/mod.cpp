@@ -182,6 +182,41 @@ auto PixelBuffer::make(u32 width, u32 height, PixelFormat format, usize max_byte
     return Ok(rstd::move(pixels));
 }
 
+auto convert_to_rgba8(PixelView source, PixelViewMut destination) noexcept -> Result<empty, PixelError> {
+    if (destination.format != PixelFormat::Rgba8 || source.format == PixelFormat::Cmyk8)
+        return Err(PixelError::InvalidFormat);
+    if (source.width != destination.width || source.height != destination.height)
+        return Err(PixelError::InvalidDimensions);
+    auto input = source.validate();
+    if (input.is_err())
+        return input;
+    auto output = destination.validate();
+    if (output.is_err())
+        return output;
+
+    const auto layout = pixel_layout(source.format);
+    const auto step = layout.channels * layout.bytes_per_sample;
+    const auto grayscale = layout.channels <= 2_usize;
+    const auto green = grayscale ? 0_usize : layout.bytes_per_sample;
+    const auto blue = grayscale ? 0_usize : 2_usize * layout.bytes_per_sample;
+    const auto alpha = step - layout.bytes_per_sample;
+    for (u32 y{}; y < source.height; ++y) {
+        auto from = source.row(y).unwrap();
+        auto to = destination.row(y).unwrap();
+        if (source.format == PixelFormat::Rgba8) {
+            rstd::slice_::copy_from_slice(to, from);
+            continue;
+        }
+        for (usize src{}, dst{}; src < from.len(); src += step, dst += 4_usize) {
+            to[dst] = from[src];
+            to[dst + 1_usize] = from[src + green];
+            to[dst + 2_usize] = from[src + blue];
+            to[dst + 3_usize] = layout.has_alpha ? from[src + alpha] : 255_u8;
+        }
+    }
+    return Ok(empty{});
+}
+
 auto ycbcr601_full_range_to_rgb8(u8 y, u8 cb, u8 cr) noexcept -> Rgb8 {
     constexpr int rounding = 1 << 15;
     const int luma = y.to_primitive();

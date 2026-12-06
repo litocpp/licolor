@@ -92,6 +92,8 @@ class PixelBuffer {
     auto view_mut() && -> PixelViewMut = delete;
 };
 
+// Converts nonoverlapping grayscale or RGB views to RGBA8. Sixteen-bit samples use their high byte.
+auto convert_to_rgba8(PixelView source, PixelViewMut destination) noexcept -> Result<empty, PixelError>;
 auto decode_srgba8(Srgba8 pixel) -> Alpha<Srgb>;
 auto encode_srgba8(Alpha<Srgb> color) -> Srgba8;
 auto ycbcr601_full_range_to_rgb8(u8 y, u8 cb, u8 cr) noexcept -> Rgb8;

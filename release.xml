@@ -1,3 +1,20 @@
+<release version="0.1.1" date="2026-12-11">
+  <description>
+    <ul>
+      <li>Add PixelLayout to describe pixel formats.</li>
+      <li>Add PixelBuffer for owned pixel storage.</li>
+      <li>Support shared allocators in PixelBuffer.</li>
+      <li>Add PixelBuffer::into_bytes to transfer pixel storage.</li>
+      <li>Add PixelViewMut for writable pixel data.</li>
+      <li>Check pixel subview bounds.</li>
+      <li>Add Cmyk8 color values.</li>
+      <li>Add YCbCr-to-RGB conversion.</li>
+      <li>Add limited-range BT.601 YCbCr conversion to RGB8.</li>
+      <li>Add convert_to_rgba8 for pixel views.</li>
+      <li>Add Color::channel for indexed channel access.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.1.0" date="2026-12-01">
   <description>
     <ul>

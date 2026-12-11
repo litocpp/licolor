@@ -1,3 +1,11 @@
+<release version="0.1.2" date="2026-12-11">
+  <description>
+    <ul>
+      <li>Add batched conversion from full-range BT.601 YCbCr planes to packed RGB8.</li>
+      <li>Use rstd Simd for batched color conversion with a runtime-dispatched AVX2 path on x86-64 Linux with Clang.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.1.1" date="2026-12-11">
   <description>
     <ul>

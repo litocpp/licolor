@@ -1,3 +1,9 @@
+module;
+
+#if defined(__clang__) && defined(__linux__) && defined(__x86_64__)
+#include <immintrin.h>
+#endif
+
 module licolor;
 
 import rstd.core;
@@ -224,15 +230,23 @@ template <typename T> struct Channels {
     T red, green, blue;
 };
 
+constexpr int chroma_center = 128;
+constexpr int fixed_one = 1 << 16;
+constexpr int fixed_half = fixed_one / 2;
+constexpr int red_cr = 91881;
+constexpr int green_cb = -22554;
+constexpr int green_cr = -46802;
+constexpr int blue_cb = 116130;
+
 template <typename T, typename Splat, typename Shift>
 auto full_range_rgb(T y, T cb, T cr, Splat splat, Shift shift) noexcept -> Channels<T> {
-    const auto blue = cb - splat(128);
-    const auto red = cr - splat(128);
-    const auto rounding = splat(1 << 15);
+    const auto blue = cb - splat(chroma_center);
+    const auto red = cr - splat(chroma_center);
+    const auto rounding = splat(fixed_half);
     return {
-        y + shift(splat(91881) * red + rounding),
-        y + shift(splat(-22554) * blue - splat(46802) * red + rounding),
-        y + shift(splat(116130) * blue + rounding),
+        y + shift(splat(red_cr) * red + rounding),
+        y + shift(splat(green_cb) * blue + splat(green_cr) * red + rounding),
+        y + shift(splat(blue_cb) * blue + rounding),
     };
 }
 
@@ -265,6 +279,92 @@ void write_rgb_batch(slice<u8> luma, slice<u8> cb, slice<u8> cr, mut_ref<u8[]> o
     packed_rgb_segment<2>(red, green, blue).copy_to_slice(output.subslice(lanes * 2_usize, lanes));
 }
 
+#if defined(__clang__) && defined(__linux__) && defined(__x86_64__)
+constexpr rstd::size_t avx2_lanes = 32;
+
+template <rstd::size_t segment, rstd::size_t channel, rstd::size_t... I>
+[[gnu::target("avx2"), gnu::always_inline]]
+inline auto rgb_shuffle_mask(rstd::mtp::index_sequence<I...>) noexcept -> __m256i {
+    using Bytes = unsigned char __attribute__((ext_vector_type(avx2_lanes)));
+    // Each shuffle produces one 16-byte segment from each half of the vector.
+    return __builtin_bit_cast(__m256i,
+                              Bytes{static_cast<unsigned char>((segment * row_lanes + I % row_lanes) % 3 == channel
+                                                                   ? (segment * row_lanes + I % row_lanes) / 3
+                                                                   : 128)...});
+}
+
+template <rstd::size_t segment>
+[[gnu::target("avx2"), gnu::always_inline]]
+inline auto pack_rgb_avx2(__m256i red, __m256i green, __m256i blue) noexcept -> __m256i {
+    constexpr rstd::mtp::make_index_sequence<avx2_lanes> bytes{};
+    const auto r = _mm256_shuffle_epi8(red, rgb_shuffle_mask<segment, 0>(bytes));
+    const auto g = _mm256_shuffle_epi8(green, rgb_shuffle_mask<segment, 1>(bytes));
+    const auto b = _mm256_shuffle_epi8(blue, rgb_shuffle_mask<segment, 2>(bytes));
+    return _mm256_or_si256(_mm256_or_si256(r, g), b);
+}
+
+template <int fraction>
+[[gnu::target("avx2"), gnu::always_inline]]
+inline auto rounded_fraction(__m256i value) noexcept -> __m256i {
+    static_assert(fraction >= -32768 && fraction <= 32767);
+    // Taking the high half of the doubled product preserves the rounding bit.
+    const auto doubled = _mm256_slli_epi16(value, 1);
+    const auto high = _mm256_mulhi_epi16(doubled, _mm256_set1_epi16(fraction));
+    return _mm256_srai_epi16(_mm256_add_epi16(high, _mm256_set1_epi16(1)), 1);
+}
+
+[[gnu::target("avx2"), gnu::always_inline]]
+inline auto rgb_words_avx2(__m256i luma, __m256i cb, __m256i cr) noexcept -> Channels<__m256i> {
+    cb = _mm256_sub_epi16(cb, _mm256_set1_epi16(chroma_center));
+    cr = _mm256_sub_epi16(cr, _mm256_set1_epi16(chroma_center));
+    // Move whole units of the fixed-point coefficients outside the rounded products.
+    const auto red = _mm256_add_epi16(cr, rounded_fraction<red_cr - fixed_one>(cr));
+    const auto blue = _mm256_add_epi16(_mm256_slli_epi16(cb, 1), rounded_fraction<blue_cb - 2 * fixed_one>(cb));
+    const auto green_coefficients =
+        _mm256_set1_epi32((green_cr + fixed_one) * fixed_one | static_cast<rstd::uint16_t>(green_cb));
+    const auto rounding = _mm256_set1_epi32(fixed_half);
+    const auto green_low = _mm256_madd_epi16(_mm256_unpacklo_epi16(cb, cr), green_coefficients);
+    const auto green_high = _mm256_madd_epi16(_mm256_unpackhi_epi16(cb, cr), green_coefficients);
+    const auto green =
+        _mm256_sub_epi16(_mm256_packs_epi32(_mm256_srai_epi32(_mm256_add_epi32(green_low, rounding), 16),
+                                            _mm256_srai_epi32(_mm256_add_epi32(green_high, rounding), 16)),
+                         cr);
+    return {_mm256_add_epi16(luma, red), _mm256_add_epi16(luma, green), _mm256_add_epi16(luma, blue)};
+}
+
+[[gnu::target("avx2")]]
+void write_rgb_avx2(slice<u8> luma, slice<u8> cb, slice<u8> cr, mut_ref<u8[]> output, usize count) noexcept {
+    [[unsafe]] {
+        const auto zero = _mm256_setzero_si256();
+        const auto *y_ptr = luma.as_raw_ptr();
+        const auto *cb_ptr = cb.as_raw_ptr();
+        const auto *cr_ptr = cr.as_raw_ptr();
+        auto *dest = output.as_raw_ptr();
+        for (rstd::size_t x = 0; x < count.to_primitive(); x += avx2_lanes) {
+            const auto y = _mm256_loadu_si256(reinterpret_cast<const __m256i_u *>(y_ptr + x));
+            const auto blue = _mm256_loadu_si256(reinterpret_cast<const __m256i_u *>(cb_ptr + x));
+            const auto red = _mm256_loadu_si256(reinterpret_cast<const __m256i_u *>(cr_ptr + x));
+            const auto low = rgb_words_avx2(_mm256_unpacklo_epi8(y, zero), _mm256_unpacklo_epi8(blue, zero),
+                                            _mm256_unpacklo_epi8(red, zero));
+            const auto high = rgb_words_avx2(_mm256_unpackhi_epi8(y, zero), _mm256_unpackhi_epi8(blue, zero),
+                                             _mm256_unpackhi_epi8(red, zero));
+            const auto r = _mm256_packus_epi16(low.red, high.red);
+            const auto g = _mm256_packus_epi16(low.green, high.green);
+            const auto b = _mm256_packus_epi16(low.blue, high.blue);
+            const auto first = pack_rgb_avx2<0>(r, g, b);
+            const auto second = pack_rgb_avx2<1>(r, g, b);
+            const auto third = pack_rgb_avx2<2>(r, g, b);
+            auto *bytes = dest + x * 3;
+            _mm256_storeu_si256(reinterpret_cast<__m256i_u *>(bytes), _mm256_permute2x128_si256(first, second, 0x20));
+            _mm256_storeu_si256(reinterpret_cast<__m256i_u *>(bytes + 32),
+                                _mm256_permute2x128_si256(third, first, 0x30));
+            _mm256_storeu_si256(reinterpret_cast<__m256i_u *>(bytes + 64),
+                                _mm256_permute2x128_si256(second, third, 0x31));
+        }
+    }
+}
+#endif
+
 auto full_range_rgb_pixel(u8 y, u8 cb, u8 cr) noexcept -> Rgb8 {
     const auto rgb = full_range_rgb(
         int(y.to_primitive()), int(cb.to_primitive()), int(cr.to_primitive()), [](int value) { return value; },
@@ -282,6 +382,13 @@ auto ycbcr601_full_range_to_rgb8(slice<u8> luma, slice<u8> cb, slice<u8> cr, mut
         return Err(PixelError::InvalidDimensions);
 
     usize index{};
+#if defined(__clang__) && defined(__linux__) && defined(__x86_64__)
+    constexpr usize avx2_width(avx2_lanes);
+    if (count >= avx2_width && __builtin_cpu_supports("avx2")) {
+        index = count - count % avx2_width;
+        write_rgb_avx2(luma, cb, cr, output, index);
+    }
+#endif
     constexpr usize lanes(row_lanes);
     for (; count - index >= lanes; index += lanes) {
         write_rgb_batch(luma.subslice(index, lanes), cb.subslice(index, lanes), cr.subslice(index, lanes),

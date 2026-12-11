@@ -100,5 +100,9 @@ auto convert_to_rgba8(PixelView source, PixelViewMut destination) noexcept -> Re
 auto decode_srgba8(Srgba8 pixel) -> Alpha<Srgb>;
 auto encode_srgba8(Alpha<Srgb> color) -> Srgba8;
 auto ycbcr601_full_range_to_rgb8(u8 y, u8 cb, u8 cr) noexcept -> Rgb8;
+// Converts equal-length planes to packed RGB8 in disjoint output storage.
+// Any padding after the RGB pixels is preserved.
+auto ycbcr601_full_range_to_rgb8(slice<u8> luma, slice<u8> cb, slice<u8> cr, mut_ref<u8[]> output) noexcept
+    -> Result<empty, PixelError>;
 auto ycbcr601_limited_range_to_rgb8(u8 y, u8 cb, u8 cr) noexcept -> Rgb8;
 } // namespace licolor

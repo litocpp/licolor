@@ -219,16 +219,82 @@ auto convert_to_rgba8(PixelView source, PixelViewMut destination) noexcept -> Re
     return Ok(empty{});
 }
 
-auto ycbcr601_full_range_to_rgb8(u8 y, u8 cb, u8 cr) noexcept -> Rgb8 {
-    constexpr int rounding = 1 << 15;
-    const int luma = y.to_primitive();
-    const int blue_chroma = cb.to_primitive() - 128;
-    const int red_chroma = cr.to_primitive() - 128;
+namespace {
+template <typename T> struct Channels {
+    T red, green, blue;
+};
+
+template <typename T, typename Splat, typename Shift>
+auto full_range_rgb(T y, T cb, T cr, Splat splat, Shift shift) noexcept -> Channels<T> {
+    const auto blue = cb - splat(128);
+    const auto red = cr - splat(128);
+    const auto rounding = splat(1 << 15);
     return {
-        clip_byte(luma + ((91881 * red_chroma + rounding) >> 16)),
-        clip_byte(luma + ((-22554 * blue_chroma - 46802 * red_chroma + rounding) >> 16)),
-        clip_byte(luma + ((116130 * blue_chroma + rounding) >> 16)),
+        y + shift(splat(91881) * red + rounding),
+        y + shift(splat(-22554) * blue - splat(46802) * red + rounding),
+        y + shift(splat(116130) * blue + rounding),
     };
+}
+
+constexpr rstd::size_t row_lanes = 16;
+using ByteVector = rstd::simd::Simd<u8, row_lanes>;
+using WideVector = rstd::simd::Simd<i32, row_lanes>;
+
+template <rstd::size_t segment>
+auto packed_rgb_segment(ByteVector red, ByteVector green, ByteVector blue) noexcept -> ByteVector {
+    return [&]<rstd::size_t... I>(rstd::mtp::index_sequence<I...>) {
+        constexpr auto start = segment * row_lanes;
+        const auto red_green =
+            red.template swizzle<((start + I) / 3 + ((start + I) % 3 == 1 ? row_lanes : 0))...>(green);
+        return red_green.template swizzle<(((start + I) % 3 == 2) ? row_lanes + (start + I) / 3 : I)...>(blue);
+    }(rstd::mtp::make_index_sequence<row_lanes>{});
+}
+
+void write_rgb_batch(slice<u8> luma, slice<u8> cb, slice<u8> cr, mut_ref<u8[]> output) noexcept {
+    const auto splat = [](int value) { return WideVector::splat(i32(value)); };
+    const auto shift = [](WideVector value) { return value.wrapping_shr(16_u64); };
+    const auto rgb = full_range_rgb(ByteVector::from_slice(luma).cast<i32>(), ByteVector::from_slice(cb).cast<i32>(),
+                                    ByteVector::from_slice(cr).cast<i32>(), splat, shift);
+    const auto clip = [&](WideVector value) { return value.max(splat(0)).min(splat(255)).cast<u8>(); };
+    const auto red = clip(rgb.red);
+    const auto green = clip(rgb.green);
+    const auto blue = clip(rgb.blue);
+    constexpr usize lanes(row_lanes);
+    packed_rgb_segment<0>(red, green, blue).copy_to_slice(output.subslice(0_usize, lanes));
+    packed_rgb_segment<1>(red, green, blue).copy_to_slice(output.subslice(lanes, lanes));
+    packed_rgb_segment<2>(red, green, blue).copy_to_slice(output.subslice(lanes * 2_usize, lanes));
+}
+
+auto full_range_rgb_pixel(u8 y, u8 cb, u8 cr) noexcept -> Rgb8 {
+    const auto rgb = full_range_rgb(
+        int(y.to_primitive()), int(cb.to_primitive()), int(cr.to_primitive()), [](int value) { return value; },
+        [](int value) { return value >> 16; });
+    return {clip_byte(rgb.red), clip_byte(rgb.green), clip_byte(rgb.blue)};
+}
+}
+
+auto ycbcr601_full_range_to_rgb8(u8 y, u8 cb, u8 cr) noexcept -> Rgb8 { return full_range_rgb_pixel(y, cb, cr); }
+
+auto ycbcr601_full_range_to_rgb8(slice<u8> luma, slice<u8> cb, slice<u8> cr, mut_ref<u8[]> output) noexcept
+    -> Result<empty, PixelError> {
+    const auto count = luma.len();
+    if (cb.len() != count || cr.len() != count || count > output.len() / 3_usize)
+        return Err(PixelError::InvalidDimensions);
+
+    usize index{};
+    constexpr usize lanes(row_lanes);
+    for (; count - index >= lanes; index += lanes) {
+        write_rgb_batch(luma.subslice(index, lanes), cb.subslice(index, lanes), cr.subslice(index, lanes),
+                        output.subslice(index * 3_usize, lanes * 3_usize));
+    }
+    for (; index < count; ++index) {
+        const auto rgb = full_range_rgb_pixel(luma[index], cb[index], cr[index]);
+        const auto dest = index * 3_usize;
+        output[dest] = rgb.red;
+        output[dest + 1_usize] = rgb.green;
+        output[dest + 2_usize] = rgb.blue;
+    }
+    return Ok(empty{});
 }
 
 auto ycbcr601_limited_range_to_rgb8(u8 y, u8 cb, u8 cr) noexcept -> Rgb8 {

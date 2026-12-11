@@ -281,88 +281,173 @@ void write_rgb_batch(slice<u8> luma, slice<u8> cb, slice<u8> cr, mut_ref<u8[]> o
 
 #if defined(__clang__) && defined(__linux__) && defined(__x86_64__)
 constexpr rstd::size_t avx2_lanes = 32;
+using AvxBytes = rstd::simd::Simd<u8, avx2_lanes>;
+using AvxWords = rstd::simd::Simd<i16, avx2_lanes / 2>;
+using AvxDwords = rstd::simd::Simd<i32, avx2_lanes / 4>;
 
-template <rstd::size_t segment, rstd::size_t channel, rstd::size_t... I>
+// Older rstd releases need the native instructions for these integer operations.
+template <typename Vector>
 [[gnu::target("avx2"), gnu::always_inline]]
-inline auto rgb_shuffle_mask(rstd::mtp::index_sequence<I...>) noexcept -> __m256i {
-    using Bytes = unsigned char __attribute__((ext_vector_type(avx2_lanes)));
-    // Each shuffle produces one 16-byte segment from each half of the vector.
-    return __builtin_bit_cast(__m256i,
-                              Bytes{static_cast<unsigned char>((segment * row_lanes + I % row_lanes) % 3 == channel
-                                                                   ? (segment * row_lanes + I % row_lanes) / 3
-                                                                   : 128)...});
+inline auto as_native(Vector value) noexcept -> __m256i {
+    return __builtin_bit_cast(__m256i, value.to_array());
+}
+
+template <typename Vector>
+[[gnu::target("avx2"), gnu::always_inline]]
+inline auto from_native(__m256i value) noexcept -> Vector {
+    using Array = array<typename Vector::value_type, Vector::LANES.to_primitive()>;
+    return Vector::from_array(__builtin_bit_cast(Array, value));
+}
+
+template <typename Words>
+[[gnu::target("avx2"), gnu::always_inline]]
+inline auto multiply_high_avx2(Words lhs, Words rhs) noexcept -> Words {
+    if constexpr (requires { lhs.mul_high(rhs); }) {
+        return lhs.mul_high(rhs);
+    } else {
+        return from_native<Words>(_mm256_mulhi_epi16(as_native(lhs), as_native(rhs)));
+    }
+}
+
+template <typename Words>
+[[gnu::target("avx2"), gnu::always_inline]]
+inline auto multiply_pairwise_avx2(Words lhs, Words rhs) noexcept -> AvxDwords {
+    if constexpr (requires { lhs.widening_mul_pairwise_add(rhs); }) {
+        return lhs.widening_mul_pairwise_add(rhs);
+    } else {
+        return from_native<AvxDwords>(_mm256_madd_epi16(as_native(lhs), as_native(rhs)));
+    }
+}
+
+template <rstd::size_t group>
+[[gnu::target("avx2"), gnu::always_inline]]
+inline auto widen_bytes_avx2(AvxBytes bytes) noexcept -> AvxWords {
+    // Each half widens either its first or its last eight bytes.
+    return [&]<rstd::size_t... I>(rstd::mtp::index_sequence<I...>) {
+        const auto spread = bytes.template swizzle<(
+            I % 2 == 0 ? (I / row_lanes) * row_lanes + (I % row_lanes) / 2 + group * row_lanes / 2 : avx2_lanes)...>(
+            AvxBytes{});
+        return rstd::mem::transmute<AvxWords>(spread);
+    }(rstd::mtp::make_index_sequence<avx2_lanes>{});
+}
+
+template <rstd::size_t group>
+[[gnu::target("avx2"), gnu::always_inline]]
+inline auto interleave_chroma_avx2(AvxWords cb, AvxWords cr) noexcept -> AvxWords {
+    constexpr auto words = avx2_lanes / 2;
+    constexpr auto half = words / 2;
+    return [&]<rstd::size_t... I>(rstd::mtp::index_sequence<I...>) {
+        return cb.template swizzle<(I / half * half + (I % half) / 2 + group * half / 2 + (I % 2) * words)...>(cr);
+    }(rstd::mtp::make_index_sequence<words>{});
+}
+
+template <typename Narrow, typename Wide, rstd::size_t lanes>
+[[gnu::target("avx2"), gnu::always_inline]]
+inline auto saturating_pack_avx2(rstd::simd::Simd<Wide, lanes> low, rstd::simd::Simd<Wide, lanes> high) noexcept
+    -> rstd::simd::Simd<Narrow, 2 * lanes> {
+    static_assert((rstd::mtp::same_as<Wide, i32> && rstd::mtp::same_as<Narrow, i16>) ||
+                  (rstd::mtp::same_as<Wide, i16> && rstd::mtp::same_as<Narrow, u8>));
+    using Packed = rstd::simd::Simd<Narrow, 2 * lanes>;
+    if constexpr (requires(rstd::simd::Simd<Wide, 2 * lanes> value) { value.template saturating_cast<Narrow>(); }) {
+        // Keep each pair of source halves together so narrowing can use one packed instruction.
+        constexpr auto half = lanes / 2;
+        const auto ordered = [&]<rstd::size_t... I>(rstd::mtp::index_sequence<I...>) {
+            return low.template swizzle<(I / lanes * half + (I % lanes) / half * lanes + I % half)...>(high);
+        }(rstd::mtp::make_index_sequence<2 * lanes>{});
+        return ordered.template saturating_cast<Narrow>();
+    } else if constexpr (rstd::mtp::same_as<Wide, i32>) {
+        return from_native<Packed>(_mm256_packs_epi32(as_native(low), as_native(high)));
+    } else {
+        return from_native<Packed>(_mm256_packus_epi16(as_native(low), as_native(high)));
+    }
+}
+
+template <rstd::size_t segment, rstd::size_t channel>
+[[gnu::target("avx2"), gnu::always_inline]]
+inline auto rgb_segment_avx2(AvxBytes bytes) noexcept -> AvxBytes {
+    // Each half fills its assigned channel bytes in one RGB segment.
+    return [&]<rstd::size_t... I>(rstd::mtp::index_sequence<I...>) {
+        constexpr auto start = segment * row_lanes;
+        return bytes.template swizzle<((start + I % row_lanes) % 3 == channel
+                                           ? I / row_lanes * row_lanes + (start + I % row_lanes) / 3
+                                           : avx2_lanes)...>(AvxBytes{});
+    }(rstd::mtp::make_index_sequence<avx2_lanes>{});
 }
 
 template <rstd::size_t segment>
 [[gnu::target("avx2"), gnu::always_inline]]
-inline auto pack_rgb_avx2(__m256i red, __m256i green, __m256i blue) noexcept -> __m256i {
-    constexpr rstd::mtp::make_index_sequence<avx2_lanes> bytes{};
-    const auto r = _mm256_shuffle_epi8(red, rgb_shuffle_mask<segment, 0>(bytes));
-    const auto g = _mm256_shuffle_epi8(green, rgb_shuffle_mask<segment, 1>(bytes));
-    const auto b = _mm256_shuffle_epi8(blue, rgb_shuffle_mask<segment, 2>(bytes));
-    return _mm256_or_si256(_mm256_or_si256(r, g), b);
+inline auto pack_rgb_avx2(AvxBytes red, AvxBytes green, AvxBytes blue) noexcept -> AvxBytes {
+    return rgb_segment_avx2<segment, 0>(red) | rgb_segment_avx2<segment, 1>(green) | rgb_segment_avx2<segment, 2>(blue);
+}
+
+template <rstd::size_t first_group, rstd::size_t second_group>
+[[gnu::target("avx2"), gnu::always_inline]]
+inline auto join_avx2(AvxBytes first, AvxBytes second) noexcept -> AvxBytes {
+    return [&]<rstd::size_t... I>(rstd::mtp::index_sequence<I...>) {
+        return first.template swizzle<(
+            I % row_lanes + (I < row_lanes ? first_group * row_lanes : avx2_lanes + second_group * row_lanes))...>(
+            second);
+    }(rstd::mtp::make_index_sequence<avx2_lanes>{});
 }
 
 template <int fraction>
 [[gnu::target("avx2"), gnu::always_inline]]
-inline auto rounded_fraction(__m256i value) noexcept -> __m256i {
+inline auto rounded_fraction(AvxWords value) noexcept -> AvxWords {
     static_assert(fraction >= -32768 && fraction <= 32767);
     // Taking the high half of the doubled product preserves the rounding bit.
-    const auto doubled = _mm256_slli_epi16(value, 1);
-    const auto high = _mm256_mulhi_epi16(doubled, _mm256_set1_epi16(fraction));
-    return _mm256_srai_epi16(_mm256_add_epi16(high, _mm256_set1_epi16(1)), 1);
+    const auto doubled = value.wrapping_shl(1_u64);
+    const auto high = multiply_high_avx2(doubled, AvxWords::splat(i16(fraction)));
+    return (high + AvxWords::splat(i16(1))).wrapping_shr(1_u64);
 }
 
 [[gnu::target("avx2"), gnu::always_inline]]
-inline auto rgb_words_avx2(__m256i luma, __m256i cb, __m256i cr) noexcept -> Channels<__m256i> {
-    cb = _mm256_sub_epi16(cb, _mm256_set1_epi16(chroma_center));
-    cr = _mm256_sub_epi16(cr, _mm256_set1_epi16(chroma_center));
+inline auto rgb_words_avx2(AvxWords luma, AvxWords cb, AvxWords cr) noexcept -> Channels<AvxWords> {
+    cb = cb - AvxWords::splat(i16(chroma_center));
+    cr = cr - AvxWords::splat(i16(chroma_center));
     // Move whole units of the fixed-point coefficients outside the rounded products.
-    const auto red = _mm256_add_epi16(cr, rounded_fraction<red_cr - fixed_one>(cr));
-    const auto blue = _mm256_add_epi16(_mm256_slli_epi16(cb, 1), rounded_fraction<blue_cb - 2 * fixed_one>(cb));
+    const auto red = cr + rounded_fraction<red_cr - fixed_one>(cr);
+    const auto blue = cb.wrapping_shl(1_u64) + rounded_fraction<blue_cb - 2 * fixed_one>(cb);
     const auto green_coefficients =
-        _mm256_set1_epi32((green_cr + fixed_one) * fixed_one | static_cast<rstd::uint16_t>(green_cb));
-    const auto rounding = _mm256_set1_epi32(fixed_half);
-    const auto green_low = _mm256_madd_epi16(_mm256_unpacklo_epi16(cb, cr), green_coefficients);
-    const auto green_high = _mm256_madd_epi16(_mm256_unpackhi_epi16(cb, cr), green_coefficients);
-    const auto green =
-        _mm256_sub_epi16(_mm256_packs_epi32(_mm256_srai_epi32(_mm256_add_epi32(green_low, rounding), 16),
-                                            _mm256_srai_epi32(_mm256_add_epi32(green_high, rounding), 16)),
-                         cr);
-    return {_mm256_add_epi16(luma, red), _mm256_add_epi16(luma, green), _mm256_add_epi16(luma, blue)};
+        interleave_chroma_avx2<0>(AvxWords::splat(i16(green_cb)), AvxWords::splat(i16(green_cr + fixed_one)));
+    const auto green_low = multiply_pairwise_avx2(interleave_chroma_avx2<0>(cb, cr), green_coefficients);
+    const auto green_high = multiply_pairwise_avx2(interleave_chroma_avx2<1>(cb, cr), green_coefficients);
+    const auto rounding = AvxDwords::splat(i32(fixed_half));
+    const auto green = saturating_pack_avx2<i16>((green_low + rounding).wrapping_shr(16_u64),
+                                                 (green_high + rounding).wrapping_shr(16_u64)) -
+                       cr;
+    return {luma + red, luma + green, luma + blue};
 }
 
 [[gnu::target("avx2")]]
 void write_rgb_avx2(slice<u8> luma, slice<u8> cb, slice<u8> cr, mut_ref<u8[]> output, usize count) noexcept {
+    // The public row entry validates the planes and destination before dispatching whole groups.
     [[unsafe]] {
-        const auto zero = _mm256_setzero_si256();
         const auto *y_ptr = luma.as_raw_ptr();
         const auto *cb_ptr = cb.as_raw_ptr();
         const auto *cr_ptr = cr.as_raw_ptr();
         auto *dest = output.as_raw_ptr();
         for (rstd::size_t x = 0; x < count.to_primitive(); x += avx2_lanes) {
-            const auto y = _mm256_loadu_si256(reinterpret_cast<const __m256i_u *>(y_ptr + x));
-            const auto blue = _mm256_loadu_si256(reinterpret_cast<const __m256i_u *>(cb_ptr + x));
-            const auto red = _mm256_loadu_si256(reinterpret_cast<const __m256i_u *>(cr_ptr + x));
-            const auto low = rgb_words_avx2(_mm256_unpacklo_epi8(y, zero), _mm256_unpacklo_epi8(blue, zero),
-                                            _mm256_unpacklo_epi8(red, zero));
-            const auto high = rgb_words_avx2(_mm256_unpackhi_epi8(y, zero), _mm256_unpackhi_epi8(blue, zero),
-                                             _mm256_unpackhi_epi8(red, zero));
-            const auto r = _mm256_packus_epi16(low.red, high.red);
-            const auto g = _mm256_packus_epi16(low.green, high.green);
-            const auto b = _mm256_packus_epi16(low.blue, high.blue);
+            const auto y = AvxBytes::load_unaligned(y_ptr + x);
+            const auto blue = AvxBytes::load_unaligned(cb_ptr + x);
+            const auto red = AvxBytes::load_unaligned(cr_ptr + x);
+            const auto low =
+                rgb_words_avx2(widen_bytes_avx2<0>(y), widen_bytes_avx2<0>(blue), widen_bytes_avx2<0>(red));
+            const auto high =
+                rgb_words_avx2(widen_bytes_avx2<1>(y), widen_bytes_avx2<1>(blue), widen_bytes_avx2<1>(red));
+            const auto r = saturating_pack_avx2<u8>(low.red, high.red);
+            const auto g = saturating_pack_avx2<u8>(low.green, high.green);
+            const auto b = saturating_pack_avx2<u8>(low.blue, high.blue);
             const auto first = pack_rgb_avx2<0>(r, g, b);
             const auto second = pack_rgb_avx2<1>(r, g, b);
             const auto third = pack_rgb_avx2<2>(r, g, b);
             auto *bytes = dest + x * 3;
-            _mm256_storeu_si256(reinterpret_cast<__m256i_u *>(bytes), _mm256_permute2x128_si256(first, second, 0x20));
-            _mm256_storeu_si256(reinterpret_cast<__m256i_u *>(bytes + 32),
-                                _mm256_permute2x128_si256(third, first, 0x30));
-            _mm256_storeu_si256(reinterpret_cast<__m256i_u *>(bytes + 64),
-                                _mm256_permute2x128_si256(second, third, 0x31));
+            join_avx2<0, 0>(first, second).store_unaligned(bytes);
+            join_avx2<0, 1>(third, first).store_unaligned(bytes + avx2_lanes);
+            join_avx2<1, 1>(second, third).store_unaligned(bytes + 2 * avx2_lanes);
         }
     }
 }
+
 #endif
 
 auto full_range_rgb_pixel(u8 y, u8 cb, u8 cr) noexcept -> Rgb8 {

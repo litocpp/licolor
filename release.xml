@@ -1,3 +1,12 @@
+<release version="0.1.7" date="2026-12-13">
+  <description>
+    <ul>
+      <li>Add ICC LUT8, LUT16, mAB and mBA transforms for RGB, gray and CMYK profiles with Lab or XYZ PCS.</li>
+      <li>Add ColorTransform::apply_channels and select ICC transforms by rendering intent.</li>
+      <li>Add PixelFormat::Cmyk16 and support CMYK ink coverage in transform_pixels.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.1.6" date="2026-12-12">
   <description>
     <ul>

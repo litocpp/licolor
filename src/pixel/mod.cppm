@@ -3,6 +3,7 @@ export module licolor:pixel;
 import rstd.core;
 import rstd.alloc;
 import :spaces.rgb;
+import :spaces.encoding;
 import :operations.alpha;
 
 using namespace rstd::prelude;
@@ -95,10 +96,16 @@ class PixelBuffer {
     auto view_mut() && -> PixelViewMut = delete;
 };
 
+// Converts disjoint gray or RGB views. Both must have the same alpha presence.
+auto transform_pixels(const ColorTransform &transform, PixelView source, PixelViewMut destination)
+    -> Result<empty, PixelError>;
+
 // Converts nonoverlapping grayscale or RGB views to RGBA8. Sixteen-bit samples use their high byte.
 auto convert_to_rgba8(PixelView source, PixelViewMut destination) noexcept -> Result<empty, PixelError>;
 auto decode_srgba8(Srgba8 pixel) -> Alpha<Srgb>;
 auto encode_srgba8(Alpha<Srgb> color) -> Srgba8;
+// Luma is normalized to [0, 1]. Chroma is centered on zero. RGB is returned without clipping.
+auto ycbcr601_full_range_to_rgb(f32 y, f32 cb, f32 cr) noexcept -> array<f32, 3>;
 auto ycbcr601_full_range_to_rgb8(u8 y, u8 cb, u8 cr) noexcept -> Rgb8;
 // Converts equal-length planes to packed RGB8 in disjoint output storage.
 // Any padding after the RGB pixels is preserved.

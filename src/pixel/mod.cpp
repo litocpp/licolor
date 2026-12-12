@@ -1,4 +1,5 @@
 module;
+#include <rstd/macro.hpp>
 
 #if defined(__clang__) && defined(__linux__) && defined(__x86_64__)
 #include <immintrin.h>
@@ -11,6 +12,7 @@ import rstd.alloc;
 import :pixel;
 import :operations.alpha;
 import :spaces.rgb;
+import :spaces.encoding;
 
 using namespace rstd::prelude;
 using namespace rstd::literals;
@@ -188,6 +190,59 @@ auto PixelBuffer::make(u32 width, u32 height, PixelFormat format, usize max_byte
     }
     pixels.bytes_.resize(byte_count, 0_u8);
     return Ok(rstd::move(pixels));
+}
+
+namespace {
+auto read_sample(slice<u8> bytes, usize offset, usize depth) -> f64 {
+    if (depth == 1_usize)
+        return bytes[offset].as_cast<f64>() / 255_f64;
+    return u16::from_be_bytes({bytes[offset], bytes[offset + 1_usize]}).as_cast<f64>() / 65535_f64;
+}
+
+void write_sample(mut_ref<u8[]> bytes, usize offset, usize depth, f64 value) {
+    if (depth == 1_usize)
+        bytes[offset] = encode_byte(value);
+    else {
+        const auto clipped = !(value > 0_f64) ? 0_f64 : value.min(1_f64);
+        const auto encoded = (clipped * 65535_f64).round().as_cast<u16>().to_be_bytes();
+        bytes[offset] = encoded[0_usize];
+        bytes[offset + 1_usize] = encoded[1_usize];
+    }
+}
+}
+
+auto transform_pixels(const ColorTransform &transform, PixelView source, PixelViewMut destination)
+    -> Result<empty, PixelError> {
+    if (source.width != destination.width || source.height != destination.height)
+        return Err(PixelError::InvalidDimensions);
+    rstd_try(source.validate());
+    rstd_try(destination.validate());
+    const auto input = pixel_layout(source.format);
+    const auto output = pixel_layout(destination.format);
+    const auto in_colors = transform.source_is_gray() ? 1_usize : 3_usize;
+    const auto out_colors = transform.destination_is_gray() ? 1_usize : 3_usize;
+    const auto alpha = input.has_alpha ? 1_usize : 0_usize;
+    if (input.has_alpha != output.has_alpha || input.channels != in_colors + alpha ||
+        output.channels != out_colors + alpha)
+        return Err(PixelError::InvalidFormat);
+    const auto in_step = input.channels * input.bytes_per_sample;
+    const auto out_step = output.channels * output.bytes_per_sample;
+    for (u32 y{}; y < source.height; ++y) {
+        auto from = source.row(y).unwrap();
+        auto to = destination.row(y).unwrap();
+        for (usize src{}, dst{}; src < from.len(); src += in_step, dst += out_step) {
+            array<f64, 3> color{};
+            for (usize c{}; c < in_colors; ++c)
+                color[c] = read_sample(from, src + c * input.bytes_per_sample, input.bytes_per_sample);
+            const auto result = transform.apply(color);
+            for (usize c{}; c < out_colors; ++c)
+                write_sample(to, dst + c * output.bytes_per_sample, output.bytes_per_sample, result[c]);
+            if (input.has_alpha)
+                write_sample(to, dst + out_colors * output.bytes_per_sample, output.bytes_per_sample,
+                             read_sample(from, src + in_colors * input.bytes_per_sample, input.bytes_per_sample));
+        }
+    }
+    return Ok(empty{});
 }
 
 auto convert_to_rgba8(PixelView source, PixelViewMut destination) noexcept -> Result<empty, PixelError> {
@@ -456,6 +511,13 @@ auto full_range_rgb_pixel(u8 y, u8 cb, u8 cr) noexcept -> Rgb8 {
         [](int value) { return value >> 16; });
     return {clip_byte(rgb.red), clip_byte(rgb.green), clip_byte(rgb.blue)};
 }
+}
+
+auto ycbcr601_full_range_to_rgb(f32 y, f32 cb, f32 cr) noexcept -> array<f32, 3> {
+    using rstd::num::mul_add;
+    constexpr f32 green_cb(-0.114f * 1.772f / 0.587f);
+    constexpr f32 green_cr(-0.299f * 1.402f / 0.587f);
+    return {mul_add(f32(1.402f), cr, y), mul_add(green_cr, cr, mul_add(green_cb, cb, y)), mul_add(f32(1.772f), cb, y)};
 }
 
 auto ycbcr601_full_range_to_rgb8(u8 y, u8 cb, u8 cr) noexcept -> Rgb8 { return full_range_rgb_pixel(y, cb, cr); }

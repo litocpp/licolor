@@ -104,6 +104,8 @@ auto transform_pixels(const ColorTransform &transform, PixelView source, PixelVi
 auto convert_to_rgba8(PixelView source, PixelViewMut destination) noexcept -> Result<empty, PixelError>;
 auto decode_srgba8(Srgba8 pixel) -> Alpha<Srgb>;
 auto encode_srgba8(Alpha<Srgb> color) -> Srgba8;
+// Returns the IEEE 754 binary16 bit pattern, rounded to nearest with ties to even.
+auto encode_f16(f32 sample) noexcept -> u16;
 // Luma is normalized to [0, 1]. Chroma is centered on zero. RGB is returned without clipping.
 auto ycbcr601_full_range_to_rgb(f32 y, f32 cb, f32 cr) noexcept -> array<f32, 3>;
 auto ycbcr601_full_range_to_rgb8(u8 y, u8 cb, u8 cr) noexcept -> Rgb8;

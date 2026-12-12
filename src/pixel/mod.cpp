@@ -513,6 +513,28 @@ auto full_range_rgb_pixel(u8 y, u8 cb, u8 cr) noexcept -> Rgb8 {
 }
 }
 
+auto encode_f16(f32 sample) noexcept -> u16 {
+    const auto bits = sample.to_bits().to_primitive();
+    const auto sign = (bits >> 16) & 0x8000u;
+    const auto pack = [sign](unsigned magnitude) { return u16(static_cast<rstd::uint16_t>(sign | magnitude)); };
+    const auto exponent = static_cast<int>((bits >> 23) & 0xffu) - 127;
+    const auto fraction = bits & 0x7fffffu;
+    if (exponent == 128 && fraction != 0)
+        return pack(0x7c00u | rstd::cmp::max(fraction >> 13, 1u));
+    if (exponent > 15)
+        return pack(0x7c00u);
+    if (exponent < -25)
+        return pack(0);
+
+    const bool subnormal = exponent < -14;
+    const auto field = subnormal ? 0u : static_cast<unsigned>(exponent + 15) << 10;
+    const auto significand = subnormal ? 0x800000u | fraction : fraction;
+    const auto shift = subnormal ? -1 - exponent : 13;
+    // A rounded carry may promote a subnormal to normal or the largest finite value to infinity.
+    const auto bias = (1u << (shift - 1)) - 1u + ((significand >> shift) & 1u);
+    return pack(field + ((significand + bias) >> shift));
+}
+
 auto ycbcr601_full_range_to_rgb(f32 y, f32 cb, f32 cr) noexcept -> array<f32, 3> {
     using rstd::num::mul_add;
     constexpr f32 green_cb(-0.114f * 1.772f / 0.587f);

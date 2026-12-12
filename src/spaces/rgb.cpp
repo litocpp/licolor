@@ -2,6 +2,7 @@ module licolor;
 
 import rstd.core;
 import :spaces.rgb;
+import :spaces.transfer;
 import :spaces.model;
 import :spaces.matrix;
 
@@ -64,20 +65,8 @@ constexpr Matrix3 xyz_to_rec2020{
 
 auto signed_power(f64 channel, f64 exponent) -> f64 { return channel.abs().powf(exponent).copysign(channel); }
 
-constexpr auto srgb_decode_channel = [](f64 encoded) -> f64 {
-    const auto magnitude = encoded.abs();
-    if (magnitude <= 0.04045_f64)
-        return encoded / 12.92_f64;
-    return ((magnitude + 0.055_f64) / 1.055_f64).powf(2.4_f64).copysign(encoded);
-};
-
-constexpr auto srgb_encode_channel = [](f64 linear) -> f64 {
-    const auto magnitude = linear.abs();
-    if (magnitude <= 0.0031308_f64)
-        return 12.92_f64 * linear;
-    const auto power = magnitude.powf(1_f64 / 2.4_f64);
-    return (1.055_f64 * power - 0.055_f64).copysign(linear);
-};
+constexpr auto srgb_decode_channel = [](f64 encoded) -> f64 { return TransferCurve::srgb().decode(encoded); };
+constexpr auto srgb_encode_channel = [](f64 linear) -> f64 { return TransferCurve::srgb().encode(linear); };
 
 constexpr auto prophoto_decode_channel = [](f64 encoded) -> f64 {
     return encoded.abs() <= 16_f64 / 512_f64 ? encoded / 16_f64 : signed_power(encoded, 1.8_f64);

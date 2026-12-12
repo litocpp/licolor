@@ -1,3 +1,12 @@
+<release version="0.1.4" date="2026-12-12">
+  <description>
+    <ul>
+      <li>Read ICC v2 and v4 profiles and evaluate sampled and parametric tone curves.</li>
+      <li>Add ColorEncoding, ColorTransform and transform_pixels for RGB and grayscale matrix/TRC conversions.</li>
+      <li>Convert full-range BT.601 YCbCr samples to RGB without integer quantization.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.1.3" date="2026-12-12">
   <description>
     <ul>

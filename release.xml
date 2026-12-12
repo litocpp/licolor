@@ -1,3 +1,12 @@
+<release version="0.1.6" date="2026-12-12">
+  <description>
+    <ul>
+      <li>Add Chromaticity and RgbPrimaries for runtime RGB and gray color encodings with custom white points.</li>
+      <li>Add PQ, HLG and DCI transfer curves and luminance-dependent HLG conversion in ColorTransform.</li>
+      <li>Add encode_f16 for rounding floating-point pixel samples to IEEE 754 binary16.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.1.5" date="2026-12-12">
   <description>
     <ul>

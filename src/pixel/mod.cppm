@@ -22,8 +22,8 @@ struct Rgb8 {
 };
 
 // Channels are interleaved. Sixteen-bit samples are stored in big-endian byte order.
-// Cmyk8 stores C, M, Y, K in that order; the source determines sample polarity.
-enum class PixelFormat { Gray8, GrayAlpha8, Rgb8, Rgba8, Gray16, GrayAlpha16, Rgb16, Rgba16, Cmyk8 };
+// CMYK stores C, M, Y, K in that order. The source determines sample polarity.
+enum class PixelFormat { Gray8, GrayAlpha8, Rgb8, Rgba8, Gray16, GrayAlpha16, Rgb16, Rgba16, Cmyk8, Cmyk16 };
 
 enum class PixelError { InvalidDimensions, InvalidFormat, LimitExceeded, Allocation };
 
@@ -96,7 +96,7 @@ class PixelBuffer {
     auto view_mut() && -> PixelViewMut = delete;
 };
 
-// Converts disjoint gray or RGB views. Both must have the same alpha presence.
+// Disjoint views must agree on alpha presence. CMYK samples represent ink coverage.
 auto transform_pixels(const ColorTransform &transform, PixelView source, PixelViewMut destination)
     -> Result<empty, PixelError>;
 

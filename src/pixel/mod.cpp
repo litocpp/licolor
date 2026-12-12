@@ -39,6 +39,8 @@ auto pixel_layout(PixelFormat format) noexcept -> PixelLayout {
         return {3_usize, 2_usize};
     case PixelFormat::Rgba16:
         return {4_usize, 2_usize, true};
+    case PixelFormat::Cmyk16:
+        return {4_usize, 2_usize};
     }
     return {};
 }
@@ -219,8 +221,8 @@ auto transform_pixels(const ColorTransform &transform, PixelView source, PixelVi
     rstd_try(destination.validate());
     const auto input = pixel_layout(source.format);
     const auto output = pixel_layout(destination.format);
-    const auto in_colors = transform.source_is_gray() ? 1_usize : 3_usize;
-    const auto out_colors = transform.destination_is_gray() ? 1_usize : 3_usize;
+    const auto in_colors = transform.source_channels();
+    const auto out_colors = transform.destination_channels();
     const auto alpha = input.has_alpha ? 1_usize : 0_usize;
     if (input.has_alpha != output.has_alpha || input.channels != in_colors + alpha ||
         output.channels != out_colors + alpha)
@@ -231,10 +233,10 @@ auto transform_pixels(const ColorTransform &transform, PixelView source, PixelVi
         auto from = source.row(y).unwrap();
         auto to = destination.row(y).unwrap();
         for (usize src{}, dst{}; src < from.len(); src += in_step, dst += out_step) {
-            array<f64, 3> color{};
+            array<f64, 4> color{};
             for (usize c{}; c < in_colors; ++c)
                 color[c] = read_sample(from, src + c * input.bytes_per_sample, input.bytes_per_sample);
-            const auto result = transform.apply(color);
+            const auto result = transform.apply_channels(color);
             for (usize c{}; c < out_colors; ++c)
                 write_sample(to, dst + c * output.bytes_per_sample, output.bytes_per_sample, result[c]);
             if (input.has_alpha)
@@ -246,7 +248,8 @@ auto transform_pixels(const ColorTransform &transform, PixelView source, PixelVi
 }
 
 auto convert_to_rgba8(PixelView source, PixelViewMut destination) noexcept -> Result<empty, PixelError> {
-    if (destination.format != PixelFormat::Rgba8 || source.format == PixelFormat::Cmyk8)
+    if (destination.format != PixelFormat::Rgba8 || source.format == PixelFormat::Cmyk8 ||
+        source.format == PixelFormat::Cmyk16)
         return Err(PixelError::InvalidFormat);
     if (source.width != destination.width || source.height != destination.height)
         return Err(PixelError::InvalidDimensions);

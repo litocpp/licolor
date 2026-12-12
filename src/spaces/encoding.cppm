@@ -36,7 +36,11 @@ struct RgbPrimaries {
 
 class ColorEncoding {
     friend class ColorTransform;
-    bool gray_;
+    usize channels_;
+    bool lab_ = false;
+    Option<icc::Profile> profile_;
+    Option<icc::Lut> lut_;
+    array<f64, 3> media_white_{};
     array<array<f64, 3>, 3> to_xyz_{};
     array<ToneCurve, 3> curves_{};
     array<usize, 3> curve_map_{};
@@ -45,8 +49,10 @@ class ColorEncoding {
 
     auto curve(usize channel) const -> const ToneCurve & { return curves_[curve_map_[channel]]; }
 
-    explicit ColorEncoding(bool gray) : gray_(gray) {}
+    explicit ColorEncoding(usize channels);
     ColorEncoding(bool gray, TransferCurve curve, array<f64, 3> luminance);
+    auto read_matrix(const icc::ProfileView &profile, SharedAllocator allocator) -> Result<empty, icc::Error>;
+    auto prepare(bool to_pcs, usize intent) -> Result<empty, icc::Error>;
 
   public:
     // RGB uses sRGB primaries. Gray represents relative luminance.
@@ -57,9 +63,12 @@ class ColorEncoding {
     static auto rgb(TransferCurve curve, RgbPrimaries primaries, Chromaticity white = Chromaticity::d65())
         -> Result<ColorEncoding, icc::Error>;
     static auto gray(TransferCurve curve, Chromaticity white) -> Result<ColorEncoding, icc::Error>;
-    static auto from_icc(const icc::ProfileView &profile, SharedAllocator allocator = {})
-        -> Result<ColorEncoding, icc::Error>;
-    auto is_gray() const noexcept -> bool { return gray_; }
+    // LUT profiles are copied until make selects and validates the requested direction and intent.
+    static auto from_icc(const icc::ProfileView &profile, SharedAllocator allocator = {},
+                         usize max_lut_profile_bytes = usize(64 * 1024 * 1024)) -> Result<ColorEncoding, icc::Error>;
+    auto channels() const noexcept -> usize { return channels_; }
+    auto is_gray() const noexcept -> bool { return channels_ == 1_usize; }
+    auto is_cmyk() const noexcept -> bool { return channels_ == 4_usize; }
 };
 
 class ColorTransform {
@@ -75,8 +84,14 @@ class ColorTransform {
         -> Result<ColorTransform, icc::Error>;
     auto source_is_gray() const noexcept -> bool { return source_.is_gray(); }
     auto destination_is_gray() const noexcept -> bool { return destination_.is_gray(); }
+    auto source_is_cmyk() const noexcept -> bool { return source_.is_cmyk(); }
+    auto destination_is_cmyk() const noexcept -> bool { return destination_.is_cmyk(); }
+    auto source_channels() const noexcept -> usize { return source_.channels(); }
+    auto destination_channels() const noexcept -> usize { return destination_.channels(); }
 
-    // Channels are RGB or a single gray value in the first element. No integer quantization.
+    // Gray uses the first element. Panics if either end is CMYK.
     auto apply(array<f64, 3> color) const -> array<f64, 3>;
+    // Leading device channels only, without alpha. CMYK uses 0 for no ink and 1 for full ink.
+    auto apply_channels(array<f64, 4> color) const -> array<f64, 4>;
 };
 } // namespace licolor

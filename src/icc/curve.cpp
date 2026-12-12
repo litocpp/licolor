@@ -55,6 +55,12 @@ auto ToneCurve::Parameters::encode(f64 y) const -> f64 {
 }
 
 auto ToneCurve::from_icc(slice<u8> tag, SharedAllocator allocator) -> Result<ToneCurve, icc::Error> {
+    usize size{};
+    return read_icc(tag, rstd::move(allocator), size, true);
+}
+
+auto ToneCurve::read_icc(slice<u8> tag, SharedAllocator allocator, usize &size, bool bidirectional)
+    -> Result<ToneCurve, icc::Error> {
     using icc::Error;
     if (tag.len() < 12_usize || icc::read_u32(tag, 4_usize) != 0_u32)
         return Err(Error::InvalidData);
@@ -66,14 +72,14 @@ auto ToneCurve::from_icc(slice<u8> tag, SharedAllocator allocator) -> Result<Ton
         const auto count = icc::read_u32(tag, 8_usize).as_cast<usize>();
         if (count > (tag.len() - 12_usize) / 2_usize)
             return Err(Error::InvalidData);
-        const auto size = 12_usize + count * 2_usize;
-        if (tag.len() != size &&
+        size = 12_usize + count * 2_usize;
+        if (bidirectional && tag.len() != size &&
             !(count % 2_usize == 1_usize && tag.len() - size == 2_usize && icc::read_u16(tag, size) == 0_u16))
             return Err(Error::InvalidData);
         if (count > 1_usize) {
             const auto start = icc::read_u16(tag, 12_usize);
             const auto end = icc::read_u16(tag, size - 2_usize);
-            if (start == end)
+            if (bidirectional && start == end)
                 return Err(Error::Unsupported);
             auto samples = decltype(samples_)::try_with_capacity_in(count, rstd::move(allocator));
             if (samples.is_err())
@@ -83,7 +89,7 @@ auto ToneCurve::from_icc(slice<u8> tag, SharedAllocator allocator) -> Result<Ton
             auto previous = start;
             for (auto i = 0_usize; i < count; ++i) {
                 const auto value = icc::read_u16(tag, 12_usize + i * 2_usize);
-                if (start < end ? value < previous : value > previous)
+                if (bidirectional && (start < end ? value < previous : value > previous))
                     return Err(Error::Unsupported);
                 samples->emplace_back(value);
                 previous = value;
@@ -98,7 +104,8 @@ auto ToneCurve::from_icc(slice<u8> tag, SharedAllocator allocator) -> Result<Ton
         constexpr array<usize, 5> sizes{16_usize, 24_usize, 28_usize, 32_usize, 40_usize};
         if (type >= sizes.len())
             return Err(Error::Unsupported);
-        if (icc::read_u16(tag, 10_usize) != 0_u16 || tag.len() != sizes[type])
+        size = sizes[type];
+        if (icc::read_u16(tag, 10_usize) != 0_u16 || tag.len() < size || (bidirectional && tag.len() != size))
             return Err(Error::InvalidData);
         p.g = icc::read_fixed(tag, 12_usize);
         if (type > 0_usize) {
@@ -128,6 +135,10 @@ auto ToneCurve::from_icc(slice<u8> tag, SharedAllocator allocator) -> Result<Ton
     if (p.g <= 0_f64)
         return Err(Error::InvalidData);
     p.d = p.d.max(0_f64);
+    if (!bidirectional) {
+        curve.parameters_ = Some(p);
+        return Ok(rstd::move(curve));
+    }
     if (p.decode(0_f64) >= p.decode(1_f64))
         return Err(Error::Unsupported);
     if (p.d > 1_f64) {

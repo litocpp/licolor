@@ -25,6 +25,11 @@ struct Oklch {
 };
 } // namespace licolor
 
+namespace licolor {
+auto lab_from_xyz(XyzD50 color, XyzD50 white) -> Lab;
+auto xyz_from_lab(Lab color, XyzD50 white) -> XyzD50;
+}
+
 export namespace rstd {
 template <> struct Impl<licolor::ColorSpace, licolor::Lab> {
     static auto to_xyz_d65(licolor::Lab color) -> licolor::XyzD65;

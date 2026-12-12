@@ -41,26 +41,31 @@ struct Lms {
 };
 
 auto cube(f64 value) -> f64 { return value * value * value; }
+} // namespace
 
-auto lab_from_xyz(XyzD50 color) -> Lab {
+namespace licolor {
+auto lab_from_xyz(XyzD50 color, XyzD50 white) -> Lab {
     const auto response = [](f64 value) {
         return value > lab_epsilon ? value.cbrt() : (lab_kappa * value + 16_f64) / 116_f64;
     };
-    const auto x = response(color.x / d50_white.x);
-    const auto y = response(color.y);
-    const auto z = response(color.z / d50_white.z);
+    const auto x = response(color.x / white.x);
+    const auto y = response(color.y / white.y);
+    const auto z = response(color.z / white.z);
     return {116_f64 * y - 16_f64, 500_f64 * (x - y), 200_f64 * (y - z)};
 }
 
-auto xyz_from_lab(Lab color) -> XyzD50 {
+auto xyz_from_lab(Lab color, XyzD50 white) -> XyzD50 {
     const auto response = [](f64 value) {
         const auto cubic = cube(value);
         return cubic > lab_epsilon ? cubic : (116_f64 * value - 16_f64) / lab_kappa;
     };
     const auto y = (color.l + 16_f64) / 116_f64;
-    return {d50_white.x * response(y + color.a / 500_f64), response(y), d50_white.z * response(y - color.b / 200_f64)};
+    return {white.x * response(y + color.a / 500_f64), white.y * response(y),
+            white.z * response(y - color.b / 200_f64)};
 }
+} // namespace licolor
 
+namespace {
 template <typename Cartesian, typename Polar> auto cartesian(Polar color) -> Cartesian {
     if (color.c == 0_f64)
         return {color.l, 0_f64, 0_f64};
@@ -79,11 +84,11 @@ template <typename Polar, typename Cartesian> auto polar(Cartesian color) -> Pol
 
 namespace rstd {
 auto Impl<ColorSpace, Lab>::to_xyz_d65(Lab color) -> XyzD65 {
-    return Impl<ColorSpace, XyzD50>::to_xyz_d65(xyz_from_lab(color));
+    return Impl<ColorSpace, XyzD50>::to_xyz_d65(xyz_from_lab(color, d50_white));
 }
 
 auto Impl<ColorSpace, Lab>::from_xyz_d65(XyzD65 color) -> Lab {
-    return lab_from_xyz(Impl<ColorSpace, XyzD50>::from_xyz_d65(color));
+    return lab_from_xyz(Impl<ColorSpace, XyzD50>::from_xyz_d65(color), d50_white);
 }
 
 auto Impl<ColorSpace, Lch>::to_xyz_d65(Lch color) -> XyzD65 {
@@ -112,8 +117,8 @@ auto Impl<ColorSpace, Oklch>::from_xyz_d65(XyzD65 color) -> Oklch {
     return polar<Oklch>(Impl<ColorSpace, Oklab>::from_xyz_d65(color));
 }
 
-auto Impl<convert::From<XyzD50>, Lab>::from(XyzD50 color) -> Lab { return lab_from_xyz(color); }
-auto Impl<convert::From<Lab>, XyzD50>::from(Lab color) -> XyzD50 { return xyz_from_lab(color); }
+auto Impl<convert::From<XyzD50>, Lab>::from(XyzD50 color) -> Lab { return lab_from_xyz(color, d50_white); }
+auto Impl<convert::From<Lab>, XyzD50>::from(Lab color) -> XyzD50 { return xyz_from_lab(color, d50_white); }
 auto Impl<convert::From<Lab>, Lch>::from(Lab color) -> Lch { return polar<Lch>(color); }
 auto Impl<convert::From<Lch>, Lab>::from(Lch color) -> Lab { return cartesian<Lab>(color); }
 auto Impl<convert::From<Oklab>, Oklch>::from(Oklab color) -> Oklch { return polar<Oklch>(color); }

@@ -9,8 +9,13 @@ using namespace rstd::prelude;
 using namespace rstd::literals;
 using ::alloc::sync::SharedAllocator;
 
+export namespace licolor::icc {
+class Lut;
+}
+
 export namespace licolor {
 class ToneCurve {
+    friend class icc::Lut;
     struct Parameters {
         f64 g{1_f64}, a{1_f64}, b{}, c{}, d{}, e{}, f{};
         f64 inverse_threshold{};
@@ -22,6 +27,9 @@ class ToneCurve {
     TransferCurve builtin_ = TransferCurve::linear();
     Option<Parameters> parameters_;
     ::alloc::vec::Vec<u16, SharedAllocator> samples_;
+
+    static auto read_icc(slice<u8> tag, SharedAllocator allocator, usize &size, bool bidirectional)
+        -> Result<ToneCurve, icc::Error>;
 
   public:
     ToneCurve() = default;

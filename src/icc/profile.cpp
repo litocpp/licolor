@@ -29,9 +29,9 @@ auto read_xyz(slice<u8> bytes, usize offset) noexcept -> XyzD50 {
 }
 
 auto is_lut(u32 signature) noexcept -> bool {
-    // A2B0..2, B2A0..2, D2B0..3 and B2D0..3.
-    return (signature >= 0x41324230_u32 && signature <= 0x41324232_u32) ||
-           (signature >= 0x42324130_u32 && signature <= 0x42324132_u32) ||
+    const auto tag = static_cast<Tag>(signature.to_primitive());
+    // D2B0..3 and B2D0..3 also indicate a LUT profile.
+    return (tag >= Tag::A2B0 && tag <= Tag::A2B2) || (tag >= Tag::B2A0 && tag <= Tag::B2A2) ||
            (signature >= 0x44324230_u32 && signature <= 0x44324233_u32) ||
            (signature >= 0x42324430_u32 && signature <= 0x42324433_u32);
 }
@@ -141,6 +141,17 @@ auto ProfileView::xyz(u32 signature) const noexcept -> Result<XyzD50, Error> {
         read_u32(*data, 4_usize) != 0_u32)
         return Err(Error::InvalidData);
     return Ok(read_xyz(*data, 8_usize));
+}
+
+auto ProfileView::to_owned(SharedAllocator allocator) const -> Result<Profile, Error> {
+    if (!index_)
+        return Err(Error::InvalidData);
+    auto copy = Profile::Bytes::try_with_capacity_in(bytes_.len(), rstd::move(allocator));
+    if (copy.is_err())
+        return Err(copy.unwrap_err() == ::alloc::collections::TryReserveError::CapacityOverflow ? Error::LimitExceeded
+                                                                                                : Error::Allocation);
+    copy->extend_from_slice(bytes_);
+    return Ok(Profile(copy.unwrap(), index_.clone()));
 }
 
 auto Profile::from_bytes(Bytes bytes, usize max_index_bytes) -> Result<Profile, Error> {

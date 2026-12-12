@@ -8,6 +8,7 @@ import rstd.alloc;
 import :icc;
 import :spaces.encoding;
 import :spaces.model;
+import :spaces.lab;
 import :spaces.rgb;
 import :spaces.matrix;
 import :spaces.transfer;
@@ -108,7 +109,12 @@ void apply_ootf(MatrixRow &color, const MatrixRow &weights, f64 gamma) {
 }
 }
 
-ColorEncoding::ColorEncoding(bool gray, TransferCurve curve, MatrixRow luminance) : gray_(gray), luminance_(luminance) {
+ColorEncoding::ColorEncoding(usize channels)
+    : channels_(channels), media_white_{pcs_white.x, pcs_white.y, pcs_white.z} {}
+
+ColorEncoding::ColorEncoding(bool gray, TransferCurve curve, MatrixRow luminance)
+    : ColorEncoding(gray ? 1_usize : 3_usize) {
+    luminance_ = luminance;
     curves_[0_usize] = ToneCurve(curve);
     // Suppress near-unity gamma in both directions at the same display luminance.
     if (curve.kind_ == TransferCurve::Kind::Hlg && (curve.parameter_ - 1_f64).abs() > .01_f64)
@@ -152,77 +158,209 @@ auto ColorEncoding::gray(TransferCurve curve, Chromaticity white) -> Result<Colo
     return Ok(gray(curve));
 }
 
-auto ColorEncoding::from_icc(const icc::ProfileView &profile, SharedAllocator allocator)
+namespace {
+constexpr array<icc::Tag, 3> to_pcs_tags{icc::Tag::A2B0, icc::Tag::A2B1, icc::Tag::A2B2};
+constexpr array<icc::Tag, 3> from_pcs_tags{icc::Tag::B2A0, icc::Tag::B2A1, icc::Tag::B2A2};
+constexpr Matrix3 identity{MatrixRow{1_f64, 0_f64, 0_f64}, MatrixRow{0_f64, 1_f64, 0_f64},
+                           MatrixRow{0_f64, 0_f64, 1_f64}};
+
+auto tag_index(RenderingIntent intent) -> Result<usize, icc::Error> {
+    switch (intent) {
+    case RenderingIntent::Perceptual:
+        return Ok(0_usize);
+    case RenderingIntent::RelativeColorimetric:
+    case RenderingIntent::AbsoluteColorimetric:
+        return Ok(1_usize);
+    case RenderingIntent::Saturation:
+        return Ok(2_usize);
+    }
+    return Err(icc::Error::Unsupported);
+}
+
+// lut16Type keeps the legacy 0xff00 Lab scale even in a v4 profile.
+constexpr auto lab_scale(icc::LutType type) -> f64 {
+    return type == icc::LutType::Lut16 ? 65280_f64 / 65535_f64 : 1_f64;
+}
+// ICC leaves lut8Type XYZ unspecified. Use the same normalized range as lut16Type.
+constexpr auto xyz_scale = 65535_f64 / 32768_f64;
+
+auto decode_pcs(array<f64, 4> code, const icc::Lut &lut, bool lab) -> MatrixRow {
+    if (!lab)
+        return {code[0_usize] * xyz_scale, code[1_usize] * xyz_scale, code[2_usize] * xyz_scale};
+    const auto scale = lab_scale(lut.type());
+    const auto unit = [&](usize i) { return (code[i] / scale).clamp(0_f64, 1_f64); };
+    const auto xyz = xyz_from_lab(
+        {100_f64 * unit(0_usize), 255_f64 * unit(1_usize) - 128_f64, 255_f64 * unit(2_usize) - 128_f64}, pcs_white);
+    return {xyz.x, xyz.y, xyz.z};
+}
+
+auto encode_pcs(MatrixRow xyz, const icc::Lut &lut, bool lab) -> array<f64, 4> {
+    if (!lab)
+        return {xyz[0_usize] / xyz_scale, xyz[1_usize] / xyz_scale, xyz[2_usize] / xyz_scale, 0_f64};
+    const auto color = lab_from_xyz({xyz[0_usize], xyz[1_usize], xyz[2_usize]}, pcs_white);
+    const auto scale = lab_scale(lut.type());
+    return {(color.l / 100_f64).clamp(0_f64, 1_f64) * scale,
+            ((color.a + 128_f64) / 255_f64).clamp(0_f64, 1_f64) * scale,
+            ((color.b + 128_f64) / 255_f64).clamp(0_f64, 1_f64) * scale, 0_f64};
+}
+}
+
+auto ColorEncoding::from_icc(const icc::ProfileView &profile, SharedAllocator allocator, usize max_lut_profile_bytes)
     -> Result<ColorEncoding, icc::Error> {
     using icc::Error;
     using icc::Tag;
     const auto header = profile.header();
-    if (header.pcs != icc::xyz_space ||
-        (header.color_space != icc::rgb_space && header.color_space != icc::gray_space) ||
+    if ((header.pcs != icc::xyz_space && header.pcs != icc::lab_space) ||
+        (header.color_space != icc::rgb_space && header.color_space != icc::gray_space &&
+         header.color_space != icc::cmyk_space) ||
         (header.device_class != icc::input_class && header.device_class != icc::display_class &&
-         header.device_class != icc::output_class && header.device_class != icc::color_space_class) ||
-        profile.has_lut())
+         header.device_class != icc::output_class && header.device_class != icc::color_space_class))
         return Err(Error::Unsupported);
-    ColorEncoding result(header.color_space == icc::gray_space);
+    ColorEncoding result(header.color_space == icc::gray_space   ? 1_usize
+                         : header.color_space == icc::cmyk_space ? 4_usize
+                                                                 : 3_usize);
+    result.lab_ = header.pcs == icc::lab_space;
+    const bool legacy_display = header.version < 0x04000000_u32 && header.device_class == icc::display_class;
+    if (!legacy_display && profile.tag(Tag::MediaWhitePoint).is_some()) {
+        const auto white = rstd_try(profile.xyz(Tag::MediaWhitePoint));
+        if (white.x <= 0_f64 || white.y <= 0_f64 || white.z <= 0_f64)
+            return Err(Error::InvalidData);
+        result.media_white_ = {white.x, white.y, white.z};
+    }
+    if (profile.has_lut()) {
+        for (usize i{}; i < 3_usize; ++i) {
+            if (profile.tag(to_pcs_tags[i]).is_none() && profile.tag(from_pcs_tags[i]).is_none())
+                continue;
+            if (profile.bytes().len() > max_lut_profile_bytes)
+                return Err(Error::LimitExceeded);
+            result.profile_ = Some(rstd_try(profile.to_owned(rstd::move(allocator))));
+            return Ok(rstd::move(result));
+        }
+    }
+    rstd_try(result.read_matrix(profile, rstd::move(allocator)));
+    return Ok(rstd::move(result));
+}
+
+auto ColorEncoding::read_matrix(const icc::ProfileView &profile, SharedAllocator allocator)
+    -> Result<empty, icc::Error> {
+    using icc::Error;
+    using icc::Tag;
+    if (is_cmyk() || (profile.has_lut() && profile.tag(is_gray() ? Tag::GrayTrc : Tag::RedTrc).is_none()))
+        return Err(Error::Unsupported);
     // ICC colorant tags are already adapted to the D50 PCS.
-    if (result.gray_) {
-        result.to_xyz_ = columns(pcs_white, {}, {});
+    if (is_gray()) {
+        to_xyz_ = columns(pcs_white, {}, {});
     } else {
         const auto red = rstd_try(profile.xyz(Tag::RedMatrixColumn));
         const auto green = rstd_try(profile.xyz(Tag::GreenMatrixColumn));
         const auto blue = rstd_try(profile.xyz(Tag::BlueMatrixColumn));
-        result.to_xyz_ = columns(red, green, blue);
-        rstd_try(inverse(result.to_xyz_));
+        to_xyz_ = columns(red, green, blue);
+        rstd_try(inverse(to_xyz_));
     }
     constexpr array<Tag, 3> rgb_tags{Tag::RedTrc, Tag::GreenTrc, Tag::BlueTrc};
     array<slice<u8>, 3> tags{};
-    for (usize i{}; i < (result.gray_ ? 1_usize : 3_usize); ++i) {
-        auto tag = profile.tag(result.gray_ ? Tag::GrayTrc : rgb_tags[i]);
+    for (usize i{}; i < channels_; ++i) {
+        auto tag = profile.tag(is_gray() ? Tag::GrayTrc : rgb_tags[i]);
         if (tag.is_none())
             return Err(Error::InvalidData);
         tags[i] = *tag;
         usize index{};
         while (index < i && tags[index].as_raw_ptr() != tags[i].as_raw_ptr())
             ++index;
-        result.curve_map_[i] = index;
+        curve_map_[i] = index;
         if (index == i)
-            result.curves_[i] = rstd_try(ToneCurve::from_icc(tags[i], allocator.clone()));
+            curves_[i] = rstd_try(ToneCurve::from_icc(tags[i], allocator.clone()));
     }
-    return Ok(rstd::move(result));
+    return Ok(empty{});
+}
+
+auto ColorEncoding::prepare(bool to_pcs, usize intent) -> Result<empty, icc::Error> {
+    if (profile_.is_none())
+        return Ok(empty{});
+    auto profile = profile_.take().unwrap();
+    const auto view = profile.view();
+    const auto &tags = to_pcs ? to_pcs_tags : from_pcs_tags;
+    auto tag = view.tag(tags[intent]);
+    if (tag.is_none() && intent != 0_usize)
+        tag = view.tag(tags[0_usize]);
+    if (tag.is_none())
+        return read_matrix(view, profile.allocator());
+
+    using icc::LutType;
+    auto lut = rstd_try(icc::Lut::parse(*tag, profile.allocator()));
+    if (lut.input_channels() != (to_pcs ? channels_ : 3_usize) ||
+        lut.output_channels() != (to_pcs ? 3_usize : channels_) ||
+        lut.type() == (to_pcs ? LutType::BToA : LutType::AToB))
+        return Err(icc::Error::InvalidData);
+    const bool legacy = lut.type() == LutType::Lut8 || lut.type() == LutType::Lut16;
+    if (legacy && lut.has_matrix() && (to_pcs || lab_))
+        return Err(icc::Error::InvalidData);
+    lut_ = Some(rstd::move(lut));
+    to_xyz_ = identity;
+    return Ok(empty{});
 }
 
 auto ColorTransform::make(ColorEncoding source, ColorEncoding destination, RenderingIntent intent)
     -> Result<ColorTransform, icc::Error> {
-    if (intent != RenderingIntent::RelativeColorimetric)
-        return Err(icc::Error::Unsupported);
+    const auto index = rstd_try(tag_index(intent));
+    rstd_try(source.prepare(true, index));
+    rstd_try(destination.prepare(false, index));
     ColorTransform result(rstd::move(source), rstd::move(destination));
+    const auto &from = result.source_;
+    const auto &to = result.destination_;
+    const bool scale_white = intent == RenderingIntent::AbsoluteColorimetric && from.media_white_ != to.media_white_;
     // Inverse-matrix roundoff near zero becomes visible after PQ encoding.
-    if (result.source_.to_xyz_ == result.destination_.to_xyz_) {
-        const auto channels = result.source_is_gray() ? 1_usize : 3_usize;
-        for (usize i{}; i < channels; ++i)
-            result.matrix_[i][i] = 1_f64;
+    if (!scale_white && from.to_xyz_ == to.to_xyz_) {
+        result.matrix_ = identity;
         return Ok(rstd::move(result));
     }
     Matrix3 from_xyz{};
-    if (result.destination_is_gray())
+    if (to.lut_.is_some())
+        from_xyz = identity;
+    else if (to.is_gray())
         from_xyz[0_usize][1_usize] = 1_f64;
     else
-        from_xyz = rstd_try(inverse(result.destination_.to_xyz_));
-    result.matrix_ = multiply(from_xyz, result.source_.to_xyz_);
+        from_xyz = rstd_try(inverse(to.to_xyz_));
+    auto to_xyz = from.to_xyz_;
+    if (scale_white) {
+        for (usize i{}; i < 3_usize; ++i)
+            for (auto &v : to_xyz[i])
+                v *= from.media_white_[i] / to.media_white_[i];
+    }
+    result.matrix_ = multiply(from_xyz, to_xyz);
     return Ok(rstd::move(result));
 }
 
 auto ColorTransform::apply(array<f64, 3> color) const -> array<f64, 3> {
+    if (source_is_cmyk() || destination_is_cmyk())
+        rstd::panic("CMYK requires apply_channels");
+    const auto result = apply_channels({color[0_usize], color[1_usize], color[2_usize], 0_f64});
+    return {result[0_usize], result[1_usize], result[2_usize]};
+}
+
+auto ColorTransform::apply_channels(array<f64, 4> color) const -> array<f64, 4> {
     MatrixRow linear{};
-    const auto input = source_is_gray() ? 1_usize : 3_usize;
-    const auto output = destination_is_gray() ? 1_usize : 3_usize;
-    for (usize i{}; i < input; ++i)
-        linear[i] = source_.curve(i).decode(color[i]);
-    apply_ootf(linear, source_.luminance_, source_.hlg_gamma_);
+    if (source_.lut_.is_some()) {
+        const auto &lut = *source_.lut_;
+        linear = decode_pcs(lut.apply(color), lut, source_.lab_);
+    } else {
+        for (usize i{}; i < source_channels(); ++i)
+            linear[i] = source_.curve(i).decode(color[i]);
+        if (source_is_gray() && source_.lab_)
+            linear[0_usize] = xyz_from_lab({linear[0_usize] * 100_f64, 0_f64, 0_f64}, pcs_white).y;
+        apply_ootf(linear, source_.luminance_, source_.hlg_gamma_);
+    }
     auto result = multiply(matrix_, linear);
+    if (destination_.lut_.is_some()) {
+        const auto &lut = *destination_.lut_;
+        return lut.apply(encode_pcs(result, lut, destination_.lab_), destination_.lab_);
+    }
     apply_ootf(result, destination_.luminance_, 1_f64 / destination_.hlg_gamma_);
-    for (usize i{}; i < output; ++i)
-        result[i] = destination_.curve(i).encode(result[i]);
-    return result;
+    if (destination_is_gray() && destination_.lab_)
+        result[0_usize] = lab_from_xyz({0_f64, result[0_usize], 0_f64}, pcs_white).l / 100_f64;
+    array<f64, 4> encoded{};
+    for (usize i{}; i < destination_channels(); ++i)
+        encoded[i] = destination_.curve(i).encode(result[i]);
+    return encoded;
 }
 } // namespace licolor

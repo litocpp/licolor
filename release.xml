@@ -1,3 +1,12 @@
+<release version="0.1.8" date="2026-12-16">
+  <description>
+    <ul>
+      <li>Add premultiply_srgba8 to premultiply RGB by alpha in linear light and encode the result as sRGB.</li>
+      <li>Add bc_byte_size, encode_bc_srgb and decode_bc_srgb for BC1 and BC3 textures.</li>
+      <li>Use BC1 for opaque images and premultiplied BC3 for images with transparency.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.1.7" date="2026-12-13">
   <description>
     <ul>
